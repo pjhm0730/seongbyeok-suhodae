@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>성벽 수호대 (프로토타입)</title>
-<meta name="claude:search" content="판타지 중세 자동전투 디펜스 게임 프로토타입. 상점에서 유닛을 사서 특성 시너지를 맞추고 격자에 배치하면, 유닛들이 한 방향에서 몰려오는 언데드 떼와 자동으로 싸운다. 오토배틀러와 타워디펜스를 섞은 로그라이트로, 10웨이브를 버티면 승리한다.">
+<meta name="claude:search" content="판타지 중세 자동전투 디펜스 게임 프로토타입. 상점에서 유닛을 사서 특성 시너지를 맞추고 격자에 배치하면, 유닛들이 한 방향에서 몰려오는 언데드 떼와 자동으로 싸운다. 오토배틀러와 타워디펜스를 섞은 로그라이트로, 20웨이브를 버티면 승리한다. 증강과 유물로 빌드를 키운다.">
 <style>
   html, body { margin: 0; height: 100%; background: #0f1014; overflow: hidden; }
   body { display: flex; align-items: center; justify-content: center; }
@@ -14,19 +14,20 @@
 <body>
 <canvas id="game" width="1280" height="720"></canvas>
 <script>
-"use strict";
-// ---- data.js
+(function(){
+
+// ===== data.js =====
 // 게임 수치 데이터. 밸런스 조정은 이 파일만 고치면 된다.
-// (GDD 초안 2026-12-16 기준)
+// v2 (2026-12-17): 근접 딜러, 새 적, 20웨이브, 증강, 유물
 
 const FIELD = {
   width: 1280,
   height: 720,
-  top: 64,          // 전장 위쪽 경계
-  bottom: 552,      // 전장 아래쪽 경계 (그 아래는 상점 UI)
-  baseX: 196,       // 성벽(거점) x 좌표. 적이 여기 닿으면 거점 피해
-  spawnX: 1290,     // 적 등장 x
-  gridX: 236,       // 배치 격자 왼쪽 위
+  top: 64,
+  bottom: 552,
+  baseX: 196,
+  spawnX: 1290,
+  gridX: 236,
   gridY: 92,
   cell: 86,
   cols: 6,
@@ -36,110 +37,270 @@ const FIELD = {
 const ECONOMY = {
   startGold: 10,
   waveIncome: 5,
-  interestPer: 10,     // 보유 10골드당 이자 +1
-  interestMax: 3,
+  interestPer: 10,
+  interestMax: 5,            // 50골드 모으면 이자 +5
   bossBonus: 5,
   reroll: 2,
   shopSize: 5,
   benchSize: 8,
+  relicSlots: 6,
+  maxItems: 3,
   baseHp: 100,
   startPop: 3,
-  popUpAfterWave: [2, 4, 6, 8], // 이 웨이브를 클리어하면 출전 인원 +1
-  starMult: [1, 1.8, 3.2],      // 1성, 2성, 3성 능력치 배율
+  popUpAfterWave: [2, 4, 7, 10, 13, 16], // 최대 9명
+  augmentWaves: [3, 6, 9, 12, 15],
+  starMult: [1, 1.8, 3.2],
   sellMult: [1, 3, 9],
-  // 웨이브 구간별 상점 비용 확률 [1코, 2코, 3코]
   shopOdds: [
-    { upTo: 3, odds: [0.75, 0.25, 0] },
-    { upTo: 6, odds: [0.5, 0.35, 0.15] },
-    { upTo: 99, odds: [0.3, 0.4, 0.3] },
+    { upTo: 4, odds: [0.75, 0.25, 0] },
+    { upTo: 9, odds: [0.45, 0.4, 0.15] },
+    { upTo: 14, odds: [0.3, 0.4, 0.3] },
+    { upTo: 99, odds: [0.2, 0.4, 0.4] },
   ],
 };
 
-// 특성. counts = 활성 단계, desc = 단계별 설명
+// 특성. 각 시너지는 역할이 다르다:
+// 왕국=경제·생존, 엘프=보스 딜(치명), 드워프=물량 처리(폭발), 기사=버티기,
+// 궁수=공속, 마법사=광역, 성직자=회복, 전사=근접 딜(흡혈)
 const TRAITS = {
   kingdom: { name: '왕국', kind: 'faction', color: '#4f7dd8', counts: [2, 4],
-    desc: ['웨이브 종료 골드 +1', '골드 +3, 왕국 체력 +20%'] },
+    desc: ['웨이브 종료 골드 +1', '골드 +2, 왕국 체력 +25%'], role: '경제·생존' },
   elf: { name: '엘프', kind: 'faction', color: '#3fae5a', counts: [2, 4],
-    desc: ['엘프 치명타 +15%', '치명타 +35%, 치명 시 번개 연쇄'] },
-  dwarf: { name: '드워프', kind: 'faction', color: '#c9772e', counts: [2, 3],
-    desc: ['처치한 적 폭발 (체력 30%)', '폭발 체력 60%, 범위 확대'] },
+    desc: ['엘프 치명타 +15%', '치명타 +30%, 치명 피해 2.5배'], role: '보스 딜' },
+  dwarf: { name: '드워프', kind: 'faction', color: '#c9772e', counts: [2, 4],
+    desc: ['드워프가 잡은 적 폭발 (체력 15%)', '폭발 체력 25%, 연쇄 폭발'], role: '물량 처리' },
   knight: { name: '기사', kind: 'job', color: '#9aa4b5', counts: [2, 3],
-    desc: ['기사 받는 피해 -20%', '피해 -40%, 공격 시 밀쳐냄'] },
+    desc: ['기사 받는 피해 -20%, 도발 범위 +30%', '피해 -35%, 도발 시 보호막'], role: '버티기' },
   archer: { name: '궁수', kind: 'job', color: '#b8d45a', counts: [2, 4],
-    desc: ['궁수 공격 속도 +25%', '공속 +60%, 화살 2마리 추가 관통'] },
+    desc: ['궁수 공격 속도 +20%', '공속 +50%, 관통 +1'], role: '원거리 딜' },
   mage: { name: '마법사', kind: 'job', color: '#a66be0', counts: [2, 3],
-    desc: ['마법사 범위 +30%', '범위 +70%'] },
+    desc: ['마법사 범위 +25%', '범위 +50%, 마나 획득 +30%'], role: '광역' },
   cleric: { name: '성직자', kind: 'job', color: '#f0d870', counts: [2],
-    desc: ['웨이브마다 거점 +1, 회복량 +30%'] },
+    desc: ['웨이브마다 성벽 +3, 회복량 +30%'], role: '회복' },
+  warrior: { name: '전사', kind: 'job', color: '#e0524a', counts: [2, 4],
+    desc: ['전사 흡혈 20%, 공격력 +20%', '흡혈 40%, 공격력 +50%'], role: '근접 딜' },
 };
 
-// 유닛. attack 종류:
-//  melee: 근접 단일 / arrow: 투사체(관통 가능) / chain: 연쇄 번개
-//  cone: 전방 부채꼴 / shell: 착탄 폭발 / heal: 아군 회복 / bolt: 착탄 소폭발
-// skill: 마나 100이 차면 자동 사용 (3코스트만)
+// 유닛. role: tank(도발) / melee(근접 딜) / ranged / support
+// attack: melee, cleave(대상 주변 소범위), spin(자기 주변 광역), arrow, chain, cone, shell, bolt, heal
 const UNITS = {
   squire:   { name: '견습 기사', short: '견', cost: 1, traits: ['kingdom', 'knight'], role: 'tank',
-    hp: 650, atk: 38, as: 0.8, range: 36, ms: 70, attack: 'melee' },
+    hp: 650, atk: 34, as: 0.8, range: 36, ms: 70, attack: 'melee' },
   shield:   { name: '드워프 방패병', short: '방', cost: 1, traits: ['dwarf', 'knight'], role: 'tank',
-    hp: 850, atk: 30, as: 0.7, range: 36, ms: 55, attack: 'melee' },
+    hp: 820, atk: 26, as: 0.7, range: 36, ms: 55, attack: 'melee' },
+  swordsman:{ name: '왕국 검사', short: '검', cost: 1, traits: ['kingdom', 'warrior'], role: 'melee',
+    hp: 580, atk: 48, as: 1.0, range: 34, ms: 90, attack: 'cleave', radius: 42 },
   scout:    { name: '엘프 정찰병', short: '정', cost: 1, traits: ['elf', 'archer'], role: 'ranged',
-    hp: 300, atk: 34, as: 1.2, range: 270, ms: 80, attack: 'arrow', pierce: 0 },
+    hp: 300, atk: 30, as: 1.2, range: 270, ms: 80, attack: 'arrow', pierce: 0 },
   acolyte:  { name: '수련 사제', short: '사', cost: 1, traits: ['kingdom', 'cleric'], role: 'support',
-    hp: 360, atk: 45, as: 0.6, range: 230, ms: 65, attack: 'heal' },
+    hp: 360, atk: 40, as: 0.6, range: 230, ms: 65, attack: 'heal' },
   xbow:     { name: '왕국 석궁병', short: '석', cost: 2, traits: ['kingdom', 'archer'], role: 'ranged',
-    hp: 360, atk: 62, as: 0.6, range: 310, ms: 65, attack: 'arrow', pierce: 2 },
+    hp: 360, atk: 58, as: 0.6, range: 310, ms: 65, attack: 'arrow', pierce: 2 },
   elfmage:  { name: '엘프 마법사', short: '번', cost: 2, traits: ['elf', 'mage'], role: 'ranged',
-    hp: 360, atk: 46, as: 0.7, range: 240, ms: 70, attack: 'chain', chains: 3, chainRange: 110 },
+    hp: 360, atk: 40, as: 0.7, range: 240, ms: 70, attack: 'chain', chains: 3, chainRange: 100 },
   pyro:     { name: '드워프 화염술사', short: '화', cost: 2, traits: ['dwarf', 'mage'], role: 'ranged',
-    hp: 450, atk: 26, as: 0.9, range: 130, ms: 60, attack: 'cone', radius: 140 },
+    hp: 450, atk: 22, as: 0.9, range: 130, ms: 60, attack: 'cone', radius: 130 },
   healer:   { name: '엘프 치유사', short: '치', cost: 2, traits: ['elf', 'cleric'], role: 'support',
-    hp: 420, atk: 55, as: 0.6, range: 200, ms: 70, attack: 'heal', healRadius: 120, hasteAura: 0.2 },
+    hp: 420, atk: 50, as: 0.6, range: 200, ms: 70, attack: 'heal', healRadius: 120, hasteAura: 0.2 },
+  blade:    { name: '엘프 쌍검사', short: '쌍', cost: 2, traits: ['elf', 'warrior'], role: 'melee',
+    hp: 620, atk: 36, as: 1.8, range: 34, ms: 100, attack: 'melee' },
+  berserker:{ name: '드워프 광전사', short: '광', cost: 2, traits: ['dwarf', 'warrior'], role: 'melee',
+    hp: 820, atk: 50, as: 0.85, range: 40, ms: 80, attack: 'spin', radius: 70 },
   paladin:  { name: '성기사', short: '성', cost: 3, traits: ['kingdom', 'knight'], role: 'tank',
-    hp: 1150, atk: 60, as: 0.8, range: 40, ms: 70, attack: 'melee',
+    hp: 1150, atk: 55, as: 0.8, range: 40, ms: 70, attack: 'melee',
     skill: { kind: 'stun', radius: 130, dmg: 90, dur: 1.5, name: '신성한 일격' } },
   archmage: { name: '왕국 대마법사', short: '대', cost: 3, traits: ['kingdom', 'mage'], role: 'ranged',
-    hp: 480, atk: 52, as: 0.6, range: 270, ms: 65, attack: 'bolt', radius: 60,
-    skill: { kind: 'meteor', radius: 150, dmg: 320, name: '운석' } },
+    hp: 480, atk: 48, as: 0.6, range: 270, ms: 65, attack: 'bolt', radius: 55,
+    skill: { kind: 'meteor', radius: 140, dmg: 300, name: '운석' } },
   ranger:   { name: '엘프 순찰대장', short: '순', cost: 3, traits: ['elf', 'archer'], role: 'ranged',
-    hp: 480, atk: 56, as: 1.1, range: 310, ms: 80, attack: 'arrow', pierce: 1,
-    skill: { kind: 'rain', radius: 140, dmg: 160, name: '화살비' } },
+    hp: 480, atk: 54, as: 1.1, range: 310, ms: 80, attack: 'arrow', pierce: 1,
+    skill: { kind: 'rain', radius: 130, dmg: 150, name: '화살비' } },
   cannon:   { name: '드워프 대포병', short: '포', cost: 3, traits: ['dwarf', 'archer'], role: 'ranged',
-    hp: 520, atk: 72, as: 0.45, range: 330, ms: 55, attack: 'shell', radius: 70,
-    skill: { kind: 'bigshell', radius: 130, dmg: 260, name: '대형 포탄' } },
+    hp: 520, atk: 66, as: 0.45, range: 330, ms: 55, attack: 'shell', radius: 65,
+    skill: { kind: 'bigshell', radius: 120, dmg: 240, name: '대형 포탄' } },
+  warlord:  { name: '드워프 전쟁군주', short: '군', cost: 3, traits: ['dwarf', 'warrior'], role: 'melee',
+    hp: 1150, atk: 82, as: 0.85, range: 40, ms: 85, attack: 'cleave', radius: 50,
+    skill: { kind: 'leap', radius: 110, dmg: 220, dur: 1, name: '대지 강타' } },
 };
 
-// 적. dps = 유닛에게 주는 초당 피해, baseDmg = 거점 피해
+// 적. aoeResist: 광역 피해 감소 / flying: 근접 유닛이 못 때림
 const ENEMIES = {
-  skeleton: { name: '해골병', hp: 30, speed: 60, dps: 6, baseDmg: 1, size: 6, color: '#e8e2cf' },
-  zombie:   { name: '좀비', hp: 130, speed: 32, dps: 12, baseDmg: 2, size: 9, color: '#7fa35a' },
-  bat:      { name: '박쥐', hp: 22, speed: 110, dps: 0, baseDmg: 1, size: 5, color: '#9b6bd1', flying: true },
-  skarcher: { name: '해골 궁수', hp: 40, speed: 50, dps: 0, baseDmg: 1, size: 6, color: '#c9c3b0',
-    ranged: { range: 190, dmg: 9, cd: 1.3 } },
-  giant:    { name: '시체 거인', hp: 3200, speed: 20, dps: 0, baseDmg: 15, size: 26, color: '#6d8a4a', boss: true,
-    slam: { radius: 85, dmg: 70, cd: 2.5 } },
-  lich:     { name: '리치', hp: 5200, speed: 16, dps: 0, baseDmg: 25, size: 22, color: '#5a7bd6', boss: true,
-    ranged: { range: 260, dmg: 30, cd: 1.6 }, summon: { kind: 'skeleton', count: 8, cd: 4 } },
+  skeleton:  { name: '해골병', hp: 30, speed: 60, dps: 7, baseDmg: 1, size: 6, color: '#e8e2cf' },
+  zombie:    { name: '좀비', hp: 140, speed: 32, dps: 14, baseDmg: 2, size: 9, color: '#7fa35a' },
+  bat:       { name: '박쥐', hp: 24, speed: 110, dps: 0, baseDmg: 1, size: 5, color: '#9b6bd1', flying: true },
+  skarcher:  { name: '해골 궁수', hp: 45, speed: 50, dps: 0, baseDmg: 1, size: 6, color: '#c9c3b0',
+    ranged: { range: 200, dmg: 11, cd: 1.3 } },
+  shieldskel:{ name: '방패 해골', hp: 100, speed: 42, dps: 9, baseDmg: 2, size: 8, color: '#b8b8c8', aoeResist: 0.65 },
+  ghoul:     { name: '구울', hp: 70, speed: 95, dps: 22, baseDmg: 2, size: 7, color: '#c25a5a' },
+  giant:     { name: '시체 거인', hp: 3600, speed: 20, dps: 0, baseDmg: 15, size: 26, color: '#6d8a4a', boss: true,
+    slam: { radius: 85, dmg: 80, cd: 2.4 } },
+  lich:      { name: '리치', hp: 6000, speed: 16, dps: 0, baseDmg: 25, size: 22, color: '#5a7bd6', boss: true,
+    ranged: { range: 260, dmg: 35, cd: 1.5 }, summon: { kind: 'skeleton', count: 8, cd: 4 } },
+  dragon:    { name: '뼈 용', hp: 9000, speed: 22, dps: 0, baseDmg: 30, size: 28, color: '#d9d2b8', boss: true, flying: true,
+    breath: { range: 220, radius: 95, dmg: 90, cd: 3 } },
+  deathknight:{ name: '죽음의 기사', hp: 16000, speed: 18, dps: 0, baseDmg: 40, size: 27, color: '#3b3f63', boss: true,
+    slam: { radius: 95, dmg: 140, cd: 2.2 }, summon: { kind: 'ghoul', count: 5, cd: 5 } },
 };
 
-// 웨이브 구성. groups: [적 종류, 마리 수], duration: 등장에 걸리는 시간(초)
+const ELITE = { hp: 8, size: 1.7, dps: 2.5, baseDmg: 5 };
+
+// 웨이브: groups [종류, 마리 수, 'elite'?]
 const WAVES = [
-  { groups: [['skeleton', 24]], duration: 14 },
-  { groups: [['skeleton', 32], ['zombie', 8]], duration: 16 },
-  { groups: [['skeleton', 40], ['bat', 14]], duration: 18 },
-  { groups: [['skeleton', 60], ['zombie', 20], ['skarcher', 20]], duration: 18 },
-  { groups: [['giant', 1], ['skeleton', 80]], duration: 18, boss: true },
-  { groups: [['skeleton', 70], ['zombie', 30], ['bat', 30], ['skarcher', 20]], duration: 20 },
-  { groups: [['bat', 90], ['skeleton', 70]], duration: 20 },
-  { groups: [['zombie', 70], ['skarcher', 40], ['skeleton', 100]], duration: 22 },
-  { groups: [['skeleton', 130], ['zombie', 60], ['bat', 50], ['skarcher', 40]], duration: 24 },
-  { groups: [['lich', 1], ['skeleton', 200], ['zombie', 60]], duration: 24, boss: true },
+  { groups: [['skeleton', 20]], duration: 12 },
+  { groups: [['skeleton', 30], ['zombie', 6]], duration: 14 },
+  { groups: [['skeleton', 36], ['bat', 12]], duration: 16 },
+  { groups: [['skeleton', 40], ['zombie', 14], ['skarcher', 10], ['zombie', 1, 'elite']], duration: 16 },
+  { groups: [['giant', 1], ['skeleton', 60]], duration: 18, boss: true },
+  { groups: [['skeleton', 50], ['shieldskel', 22], ['bat', 15]], duration: 18 },
+  { groups: [['ghoul', 25], ['skeleton', 55], ['skarcher', 1, 'elite']], duration: 18 },
+  { groups: [['bat', 55], ['skeleton', 60]], duration: 18 },
+  { groups: [['zombie', 45], ['shieldskel', 30], ['skarcher', 25], ['shieldskel', 1, 'elite']], duration: 20 },
+  { groups: [['lich', 1], ['skeleton', 110], ['zombie', 30]], duration: 22, boss: true },
+  { groups: [['ghoul', 50], ['skeleton', 80], ['bat', 30]], duration: 20 },
+  { groups: [['shieldskel', 70], ['zombie', 50], ['ghoul', 1, 'elite']], duration: 22 },
+  { groups: [['bat', 110], ['skarcher', 40], ['skeleton', 60]], duration: 22 },
+  { groups: [['skeleton', 140], ['ghoul', 50], ['shieldskel', 30], ['zombie', 2, 'elite']], duration: 24 },
+  { groups: [['dragon', 1], ['bat', 80], ['skeleton', 100]], duration: 24, boss: true },
+  { groups: [['zombie', 100], ['shieldskel', 70], ['skarcher', 50], ['skarcher', 1, 'elite']], duration: 26 },
+  { groups: [['ghoul', 90], ['skeleton', 150], ['ghoul', 2, 'elite']], duration: 26 },
+  { groups: [['bat', 150], ['skeleton', 120], ['shieldskel', 50]], duration: 26 },
+  { groups: [['skeleton', 200], ['zombie', 80], ['ghoul', 60], ['skarcher', 50], ['shieldskel', 2, 'elite']], duration: 28 },
+  { groups: [['deathknight', 1], ['skeleton', 200], ['ghoul', 60], ['shieldskel', 60]], duration: 28, boss: true },
 ];
 
-const WAVE_HP_GROWTH = 0.12; // 웨이브마다 적 체력 +12%
-// ---- sim.js
+const WAVE_HP_GROWTH = 0.18;
+
+// 도발: 탱커(와 도발 유물 장착 유닛)가 주기적으로 주변 적을 끌어당김
+const TAUNT = { cd: 6, radius: 170, dur: 3 };
+const AGGRO_RANGE = 110; // 근접 적이 아군을 발견하는 거리
+
+// 증강: 팀 전체 규칙을 바꾼다. 3/6/9/12/15웨이브 후 3개 중 1개
+const AUGMENTS = {
+  multishot: { name: '연사', desc: '궁수가 화살을 2발씩 쏜다' },
+  titan:     { name: '거인의 혈통', desc: '탱커 체력 +60%' },
+  bloodlust: { name: '피의 갈증', desc: '모든 유닛 흡혈 12%' },
+  manaflow:  { name: '마력 폭주', desc: '스킬 유닛 시작 마나 +50, 마나 획득 +40%' },
+  banker:    { name: '은행가', desc: '이자 최대치 +3, 지금 골드 +10' },
+  plunder:   { name: '약탈', desc: '웨이브 종료 시 처치 25마리당 1골드' },
+  recruit:   { name: '징집', desc: '출전 인원 +1' },
+  rampart:   { name: '성벽 보강', desc: '성벽 최대 체력 +50, 전부 회복' },
+  deadeye:   { name: '급소 노리기', desc: '모든 유닛 치명타 +15%' },
+  volatile:  { name: '불안정한 시체', desc: '모든 처치가 작은 폭발을 일으킨다 (체력 10%)' },
+  focusfire: { name: '집중 사격', desc: '원거리 유닛 공격력 +40%, 근접 유닛 -15%' },
+  charge:    { name: '돌격 명령', desc: '근접 유닛 공속 +40%, 이동속도 +50%' },
+  emblem:    { name: '문장', desc: '무작위 특성 수 +1' },
+  promote:   { name: '진급', desc: '가장 비싼 1성 유닛 하나가 즉시 2성' },
+  thrift:    { name: '검소', desc: '새로고침 비용 1골드' },
+};
+
+// 유물: 보스·정예 처치 시 획득, 유닛에 끌어다 놓아 장착 (유닛당 3개)
+const RELICS = {
+  bow:     { name: '연사의 활', short: '활', color: '#b8d45a', desc: '공격 속도 +40%' },
+  belt:    { name: '거인의 허리띠', short: '띠', color: '#d08a4a', desc: '체력 +450' },
+  scythe:  { name: '흡혈의 낫', short: '낫', color: '#c23a4a', desc: '흡혈 25%' },
+  sword:   { name: '폭풍의 검', short: '검', color: '#e0e0e0', desc: '공격력 +40%' },
+  armor:   { name: '수호자의 갑옷', short: '갑', color: '#8aa0c0', desc: '받는 피해 -25%' },
+  crystal: { name: '마나 수정', short: '정', color: '#5cc8ff', desc: '시작 마나 +50, 마나 획득 +50%' },
+  scope:   { name: '저격 조준경', short: '조', color: '#f0d870', desc: '사거리 +80, 치명타 +20%' },
+  split:   { name: '분열의 부적', short: '분', color: '#a66be0', desc: '공격이 근처 적 1마리에게 60% 피해로 튕김' },
+  taunt:   { name: '도발의 방패', short: '방', color: '#9aa4b5', desc: '이 유닛도 도발 사용, 체력 +250' },
+  rage:    { name: '광폭의 피', short: '피', color: '#ff6a3d', desc: '체력 50% 이하일 때 공속 +70%' },
+};
+
+// ===== sound.js =====
+// 효과음: 파일 없이 Web Audio로 합성한다. 나중에 실제 효과음 파일로 바꾸면 된다.
+let ac = null, master = null, noiseBuf = null;
+let muted = false;
+const lastPlay = {};
+
+function initAudio() {
+  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  try {
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    master = ac.createGain();
+    master.gain.value = 0.35;
+    const comp = ac.createDynamicsCompressor();
+    master.connect(comp); comp.connect(ac.destination);
+    noiseBuf = ac.createBuffer(1, ac.sampleRate * 0.5, ac.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  } catch (e) { ac = null; }
+}
+
+function toggleMute() { muted = !muted; return muted; }
+function isMuted() { return muted; }
+
+// 같은 소리가 너무 자주 겹치지 않게 (물량이 많아서 필수)
+function gate(name, gap) {
+  const now = ac.currentTime;
+  if (lastPlay[name] && now - lastPlay[name] < gap) return false;
+  lastPlay[name] = now;
+  return true;
+}
+
+function tone({ freq = 440, to = null, dur = 0.1, type = 'square', vol = 0.3, delay = 0 }) {
+  const t = ac.currentTime + delay;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g); g.connect(master);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+
+function noise({ dur = 0.1, vol = 0.3, freq = 1200, q = 1, type = 'lowpass', to = null, delay = 0 }) {
+  const t = ac.currentTime + delay;
+  const s = ac.createBufferSource(); s.buffer = noiseBuf;
+  const f = ac.createBiquadFilter(); f.type = type; f.frequency.setValueAtTime(freq, t); f.Q.value = q;
+  if (to) f.frequency.exponentialRampToValueAtTime(to, t + dur);
+  const g = ac.createGain();
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  s.connect(f); f.connect(g); g.connect(master);
+  s.start(t); s.stop(t + dur + 0.02);
+}
+
+const SOUNDS = {
+  hit:     () => gate('hit', 0.035) && noise({ dur: 0.05, vol: 0.18, freq: 2500, type: 'bandpass', q: 2 }),
+  crit:    () => gate('crit', 0.06) && (tone({ freq: 1400, to: 900, dur: 0.08, type: 'triangle', vol: 0.22 }), noise({ dur: 0.06, vol: 0.2, freq: 4000, type: 'highpass' })),
+  death:   () => gate('death', 0.03) && tone({ freq: 300 + Math.random() * 200, to: 80, dur: 0.09, type: 'square', vol: 0.08 }),
+  boom:    () => gate('boom', 0.05) && (noise({ dur: 0.35, vol: 0.45, freq: 900, to: 80 }), tone({ freq: 120, to: 40, dur: 0.3, type: 'sine', vol: 0.45 })),
+  chain:   () => gate('chain', 0.08) && noise({ dur: 0.18, vol: 0.18, freq: 700, to: 150 }),
+  shoot:   () => gate('shoot', 0.05) && tone({ freq: 900, to: 400, dur: 0.05, type: 'triangle', vol: 0.06 }),
+  zap:     () => gate('zap', 0.07) && (tone({ freq: 1800, to: 300, dur: 0.12, type: 'sawtooth', vol: 0.08 }), noise({ dur: 0.08, vol: 0.1, freq: 5000, type: 'highpass' })),
+  fire:    () => gate('fire', 0.1) && noise({ dur: 0.2, vol: 0.15, freq: 1500, to: 400, type: 'bandpass' }),
+  slash:   () => gate('slash', 0.05) && noise({ dur: 0.07, vol: 0.16, freq: 3000, to: 900, type: 'bandpass', q: 3 }),
+  spin:    () => gate('spin', 0.1) && noise({ dur: 0.16, vol: 0.2, freq: 600, to: 3000, type: 'bandpass', q: 2 }),
+  cannon:  () => gate('cannon', 0.1) && (noise({ dur: 0.15, vol: 0.3, freq: 600, to: 100 }), tone({ freq: 90, to: 50, dur: 0.15, type: 'sine', vol: 0.3 })),
+  skill:   () => gate('skill', 0.15) && tone({ freq: 400, to: 1200, dur: 0.18, type: 'sawtooth', vol: 0.12 }),
+  taunt:   () => gate('taunt', 0.4) && (tone({ freq: 150, to: 110, dur: 0.25, type: 'sawtooth', vol: 0.12 }), tone({ freq: 225, to: 165, dur: 0.25, type: 'square', vol: 0.06 })),
+  heal:    () => gate('heal', 0.25) && tone({ freq: 660, to: 990, dur: 0.15, type: 'sine', vol: 0.08 }),
+  baseHit: () => gate('baseHit', 0.12) && (tone({ freq: 90, to: 50, dur: 0.18, type: 'square', vol: 0.25 }), noise({ dur: 0.12, vol: 0.2, freq: 400 })),
+  unitDie: () => gate('unitDie', 0.2) && tone({ freq: 400, to: 60, dur: 0.4, type: 'sawtooth', vol: 0.2 }),
+  buy:     () => tone({ freq: 880, dur: 0.06, type: 'square', vol: 0.12 }) || tone({ freq: 1320, dur: 0.08, type: 'square', vol: 0.1, delay: 0.05 }),
+  sell:    () => tone({ freq: 1320, dur: 0.05, type: 'square', vol: 0.1 }) || tone({ freq: 880, dur: 0.08, type: 'square', vol: 0.1, delay: 0.05 }),
+  merge:   () => [523, 659, 784, 1047].forEach((f, i) => tone({ freq: f, dur: 0.14, type: 'triangle', vol: 0.18, delay: i * 0.07 })),
+  relic:   () => [784, 988, 1175, 1568].forEach((f, i) => tone({ freq: f, dur: 0.2, type: 'sine', vol: 0.2, delay: i * 0.06 })),
+  horn:    () => (tone({ freq: 220, dur: 0.5, type: 'sawtooth', vol: 0.12 }), tone({ freq: 330, dur: 0.5, type: 'sawtooth', vol: 0.08, delay: 0.05 })),
+  boss:    () => (tone({ freq: 70, to: 40, dur: 1.2, type: 'sawtooth', vol: 0.3 }), noise({ dur: 1, vol: 0.25, freq: 300, to: 60 })),
+  bossDie: () => (noise({ dur: 1.2, vol: 0.5, freq: 1200, to: 60 }), tone({ freq: 100, to: 30, dur: 1, type: 'sine', vol: 0.5 })),
+  win:     () => [523, 659, 784, 1047, 1319].forEach((f, i) => tone({ freq: f, dur: 0.3, type: 'triangle', vol: 0.2, delay: i * 0.12 })),
+  lose:    () => [392, 330, 262, 196].forEach((f, i) => tone({ freq: f, dur: 0.4, type: 'triangle', vol: 0.2, delay: i * 0.18 })),
+  click:   () => tone({ freq: 600, dur: 0.03, type: 'square', vol: 0.08 }),
+  error:   () => tone({ freq: 160, dur: 0.12, type: 'square', vol: 0.12 }),
+};
+
+function play(name) {
+  if (!ac || muted || ac.state !== 'running') return;
+  const f = SOUNDS[name];
+  if (f) f();
+}
+
+// ===== sim.js =====
 // 게임 규칙과 전투 시뮬레이션. 화면 그리기 코드와 완전히 분리되어 있어서
 // node 테스트에서도 그대로 돌아가고, 나중에 다른 엔진으로 옮길 때 그대로 번역하면 된다.
-
 function makeRng(seed = 1) {
   let s = seed >>> 0 || 1;
   return () => {
@@ -152,6 +313,7 @@ function makeRng(seed = 1) {
 
 const dist2 = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const count = (arr, v) => arr.filter(x => x === v).length;
 
 function cellCenter(col, row) {
   return {
@@ -160,35 +322,46 @@ function cellCenter(col, row) {
   };
 }
 
+const isMeleeRole = def => def.role === 'tank' || def.role === 'melee';
+
 class Game {
   constructor(seed = Date.now() % 100000) {
     this.rng = makeRng(seed);
     this.gold = ECONOMY.startGold;
+    this.baseMaxHp = ECONOMY.baseHp;
     this.hp = ECONOMY.baseHp;
     this.wave = 1;
     this.phase = 'prep';
     this.pop = ECONOMY.startPop;
-    this.board = [];                       // 출전 유닛 (격자 위)
+    this.board = [];
     this.bench = Array(ECONOMY.benchSize).fill(null);
     this.shop = [];
+    this.relics = [];
+    this.augments = [];
+    this.augOffer = null;
     this.nextUid = 1;
     this.enemies = [];
     this.projectiles = [];
     this.pendingExplosions = [];
     this.spawnQueue = [];
-    this.events = [];                      // 화면 연출용 이벤트 (렌더러가 비움)
+    this.events = [];
     this.time = 0;
     this.kills = 0;
     this.waveKills = 0;
+    this.baseHits = 0;
     this.lastSettle = null;
     this.bonus = this.computeBonuses();
     this.rollShop();
   }
 
+  get over() { return this.phase === 'win' || this.phase === 'lose'; }
+  hasAug(key) { return this.augments.some(a => a.key === key); }
+  rerollCost() { return this.hasAug('thrift') ? 1 : ECONOMY.reroll; }
+  interestMax() { return ECONOMY.interestMax + (this.hasAug('banker') ? 3 : 0); }
+  interest() { return Math.min(Math.floor(this.gold / ECONOMY.interestPer), this.interestMax()); }
+
   // ---------- 상점과 경제 ----------
-  shopOdds() {
-    return ECONOMY.shopOdds.find(o => this.wave <= o.upTo).odds;
-  }
+  shopOdds() { return ECONOMY.shopOdds.find(o => this.wave <= o.upTo).odds; }
 
   randomUnitKey() {
     const odds = this.shopOdds();
@@ -207,24 +380,21 @@ class Game {
   }
 
   reroll() {
-    if (this.phase === 'win' || this.phase === 'lose') return false;
-    if (this.gold < ECONOMY.reroll) return false;
-    this.gold -= ECONOMY.reroll;
+    if (this.over || this.phase === 'augment') return false;
+    if (this.gold < this.rerollCost()) return false;
+    this.gold -= this.rerollCost();
     this.rollShop();
     return true;
   }
 
-  allUnits() {
-    return [...this.board, ...this.bench.filter(Boolean)];
-  }
+  allUnits() { return [...this.board, ...this.bench.filter(Boolean)]; }
 
-  // 이 유닛을 사면 3개가 모여 합성되는지
   wouldMerge(key) {
     return this.allUnits().filter(u => u.key === key && u.star === 1).length >= 2;
   }
 
   buy(i) {
-    if (this.phase === 'win' || this.phase === 'lose') return false;
+    if (this.over || this.phase === 'augment') return false;
     const key = this.shop[i];
     if (!key) return false;
     const cost = UNITS[key].cost;
@@ -233,22 +403,18 @@ class Game {
     if (slot < 0 && !this.wouldMerge(key)) return false;
     this.gold -= cost;
     this.shop[i] = null;
-    const unit = { uid: this.nextUid++, key, star: 1 };
-    if (slot >= 0) {
-      this.bench[slot] = unit;
-    } else {
-      // 대기석이 꽉 찼어도 합성되면 살 수 있다 (임시로 목록에 넣고 바로 합성)
-      this.bench.push(unit);
-    }
+    const unit = { uid: this.nextUid++, key, star: 1, items: [], stats: { dmg: 0, taken: 0, heal: 0 } };
+    if (slot >= 0) this.bench[slot] = unit;
+    else this.bench.push(unit);
     this.tryMerge();
     this.bench.length = ECONOMY.benchSize;
     for (let b = 0; b < this.bench.length; b++) if (this.bench[b] === undefined) this.bench[b] = null;
-    // 전투 중에 샀고 출전 자리가 남아 있으면 바로 출격
     if (this.phase === 'battle' && this.board.length < this.pop) {
       const u = this.bench.find(x => x && x.uid === unit.uid);
       const cell = this.freeCell();
       if (u && cell) this.moveUnit(u.uid, { type: 'grid', col: cell.col, row: cell.row });
     }
+    this.events.push({ type: 'buy' });
     return true;
   }
 
@@ -262,8 +428,11 @@ class Game {
         ];
         while (same().length >= 3) {
           const [keep, a, b] = same();
+          const items = [...keep.items, ...a.items, ...b.items];
           this.removeUnit(a.uid);
           this.removeUnit(b.uid);
+          keep.items = items.slice(0, ECONOMY.maxItems);
+          for (const it of items.slice(ECONOMY.maxItems)) this.addRelic(it);
           keep.star = star + 1;
           if (keep.alive !== undefined) this.makeFighter(keep, true);
           this.events.push({ type: 'merge', uid: keep.uid, star: keep.star });
@@ -285,23 +454,21 @@ class Game {
     return this.board.find(u => u.uid === uid) || this.bench.find(u => u && u.uid === uid) || null;
   }
 
-  sellValue(unit) {
-    return UNITS[unit.key].cost * ECONOMY.sellMult[unit.star - 1];
-  }
+  sellValue(unit) { return UNITS[unit.key].cost * ECONOMY.sellMult[unit.star - 1]; }
 
   sell(uid) {
-    if (this.phase === 'win' || this.phase === 'lose') return false;
+    if (this.over || this.phase === 'augment') return false;
     const u = this.findUnit(uid);
     if (!u) return false;
     this.gold += this.sellValue(u);
+    for (const it of u.items) this.addRelic(it);
     this.removeUnit(uid);
     this.bonus = this.computeBonuses();
+    this.events.push({ type: 'sell' });
     return true;
   }
 
-  unitAtCell(col, row) {
-    return this.board.find(u => u.col === col && u.row === row) || null;
-  }
+  unitAtCell(col, row) { return this.board.find(u => u.col === col && u.row === row) || null; }
 
   freeCell() {
     for (let col = 0; col < FIELD.cols; col++)
@@ -310,9 +477,8 @@ class Game {
     return null;
   }
 
-  // target: { type: 'bench', i } 또는 { type: 'grid', col, row }
   moveUnit(uid, target) {
-    if (this.phase === 'win' || this.phase === 'lose') return false;
+    if (this.over || this.phase === 'augment') return false;
     const u = this.findUnit(uid);
     if (!u) return false;
     const onBoard = this.board.includes(u);
@@ -323,7 +489,6 @@ class Game {
       if (onBoard) {
         if (other) {
           if (battle) return false;
-          // 대기석 유닛과 자리 바꾸기
           this.bench[target.i] = u;
           this.board.splice(this.board.indexOf(u), 1);
           other.col = u.col; other.row = u.row;
@@ -343,7 +508,7 @@ class Game {
       if (col < 0 || row < 0 || col >= FIELD.cols || row >= FIELD.rows) return false;
       const other = this.unitAtCell(col, row);
       if (onBoard) {
-        if (battle) return false; // 전투 중에는 격자 안 이동 불가 (대기석으로만 회수 가능)
+        if (battle) return false;
         if (other) { other.col = u.col; other.row = u.row; }
         u.col = col; u.row = row;
       } else {
@@ -367,25 +532,78 @@ class Game {
     return true;
   }
 
+  // ---------- 유물 ----------
+  addRelic(key) {
+    if (this.relics.length < ECONOMY.relicSlots) { this.relics.push(key); return true; }
+    this.gold += 2; // 보관함이 꽉 차면 골드로
+    return false;
+  }
+
+  equip(slot, uid) {
+    if (this.over) return false;
+    const key = this.relics[slot];
+    const u = this.findUnit(uid);
+    if (!key || !u || u.items.length >= ECONOMY.maxItems) return false;
+    u.items.push(key);
+    this.relics.splice(slot, 1);
+    if (u.alive !== undefined) this.applyStats(u, false);
+    this.events.push({ type: 'equip', uid });
+    return true;
+  }
+
+  // ---------- 증강 ----------
+  makeAugOffer() {
+    const taken = new Set(this.augments.map(a => a.key));
+    const pool = Object.keys(AUGMENTS).filter(k => k === 'emblem' || !taken.has(k));
+    const offer = [];
+    while (offer.length < 3 && pool.length) {
+      const k = pool.splice(Math.floor(this.rng() * pool.length), 1)[0];
+      const a = { key: k };
+      if (k === 'emblem') {
+        const ts = Object.keys(TRAITS).filter(t => t !== 'cleric');
+        a.trait = ts[Math.floor(this.rng() * ts.length)];
+      }
+      offer.push(a);
+    }
+    return offer;
+  }
+
+  chooseAugment(i) {
+    if (this.phase !== 'augment' || !this.augOffer[i]) return false;
+    const a = this.augOffer[i];
+    this.augments.push(a);
+    if (a.key === 'banker') this.gold += 10;
+    if (a.key === 'recruit') this.pop++;
+    if (a.key === 'rampart') { this.baseMaxHp += 50; this.hp = this.baseMaxHp; }
+    if (a.key === 'promote') {
+      const ones = this.allUnits().filter(u => u.star === 1).sort((x, y) => UNITS[y.key].cost - UNITS[x.key].cost);
+      if (ones[0]) { ones[0].star = 2; this.events.push({ type: 'merge', uid: ones[0].uid, star: 2 }); this.tryMerge(); }
+    }
+    this.augOffer = null;
+    this.phase = 'prep';
+    this.bonus = this.computeBonuses();
+    this.events.push({ type: 'augment', name: augName(a) });
+    return true;
+  }
+
   // ---------- 시너지 ----------
   traitCounts() {
     const counts = {};
     for (const t of Object.keys(TRAITS)) counts[t] = 0;
     const seen = new Set();
     for (const u of this.board) {
-      if (seen.has(u.key)) continue; // 같은 유닛은 한 번만 센다
+      if (seen.has(u.key)) continue;
       seen.add(u.key);
       for (const t of UNITS[u.key].traits) counts[t]++;
     }
+    for (const a of this.augments) if (a.key === 'emblem') counts[a.trait]++;
     return counts;
   }
 
   traitLevels() {
     const counts = this.traitCounts();
     const levels = {};
-    for (const [t, def] of Object.entries(TRAITS)) {
-      levels[t] = def.counts.filter(c => counts[t] >= c).length;
-    }
+    for (const [t, def] of Object.entries(TRAITS)) levels[t] = def.counts.filter(c => counts[t] >= c).length;
     return { counts, levels };
   }
 
@@ -393,19 +611,24 @@ class Game {
     const { levels } = this.traitLevels();
     return {
       levels,
-      kingdomGold: [0, 1, 3][levels.kingdom],
-      kingdomHp: levels.kingdom >= 2 ? 0.2 : 0,
-      elfCrit: [0, 0.15, 0.35][levels.elf],
-      elfLightning: levels.elf >= 2,
-      dwarfExplode: [0, 0.3, 0.6][levels.dwarf],
-      dwarfRadius: [0, 55, 80][levels.dwarf],
-      knightReduce: [0, 0.2, 0.4][levels.knight],
-      knightPush: levels.knight >= 2,
-      archerAs: [0, 0.25, 0.6][levels.archer],
-      archerPierce: levels.archer >= 2 ? 2 : 0,
-      mageRadius: [1, 1.3, 1.7][levels.mage],
+      kingdomGold: [0, 1, 2][levels.kingdom],
+      kingdomHp: levels.kingdom >= 2 ? 0.25 : 0,
+      elfCrit: [0, 0.15, 0.3][levels.elf],
+      elfCritMult: levels.elf >= 2 ? 2.5 : 2,
+      dwarfExplode: [0, 0.15, 0.25][levels.dwarf],
+      dwarfRadius: [0, 45, 60][levels.dwarf],
+      dwarfChain: levels.dwarf >= 2,
+      knightReduce: [0, 0.2, 0.35][levels.knight],
+      knightTauntR: levels.knight >= 1 ? 1.3 : 1,
+      knightShield: levels.knight >= 2,
+      archerAs: [0, 0.2, 0.5][levels.archer],
+      archerPierce: levels.archer >= 2 ? 1 : 0,
+      mageRadius: [1, 1.25, 1.5][levels.mage],
+      mageMana: levels.mage >= 2 ? 1.3 : 1,
       clericHeal: levels.cleric >= 1 ? 1.3 : 1,
-      clericBase: levels.cleric >= 1 ? 1 : 0,
+      clericBase: levels.cleric >= 1 ? 3 : 0,
+      warriorLs: [0, 0.2, 0.4][levels.warrior],
+      warriorAtk: [0, 0.2, 0.5][levels.warrior],
     };
   }
 
@@ -414,34 +637,67 @@ class Game {
     const c = cellCenter(u.col, u.row);
     if (!keepPos || u.x === undefined) { u.x = c.x; u.y = c.y; }
     u.homeX = c.x;
-    u.leashX = c.x + (UNITS[u.key].role === 'tank' ? 300 : 90); // 이 x보다 앞으로는 안 나감 (진형 유지)
+    u.leashX = c.x + (UNITS[u.key].role === 'tank' ? 300 : UNITS[u.key].role === 'melee' ? 340 : 90);
     u.alive = true;
     u.cd = this.rng() * 0.4;
-    u.mana = 0;
     u.target = null;
     u.retarget = 0;
+    u.shield = 0;
+    u.tauntCd = 0.5 + this.rng() * 0.5;
+    u.maxHp = 0;
     this.applyStats(u, true);
+    u.mana = u.manaStart;
   }
 
   applyStats(u, fullHeal) {
     const def = UNITS[u.key];
     const m = ECONOMY.starMult[u.star - 1];
     const b = this.bonus;
+    const it = u.items || [];
+    const has = t => def.traits.includes(t);
+    const melee = isMeleeRole(def);
+    const ranged = def.role === 'ranged';
+
     let maxHp = def.hp * m;
-    if (def.traits.includes('kingdom')) maxHp *= 1 + b.kingdomHp;
+    if (has('kingdom')) maxHp *= 1 + b.kingdomHp;
+    if (def.role === 'tank' && this.hasAug('titan')) maxHp *= 1.6;
+    maxHp += 450 * count(it, 'belt') + 250 * count(it, 'taunt');
     const ratio = u.maxHp ? u.hp / u.maxHp : 1;
     u.maxHp = maxHp;
     u.hp = fullHeal ? maxHp : maxHp * ratio;
-    u.atk = def.atk * m;
-    u.as = def.as * (def.traits.includes('archer') ? 1 + b.archerAs : 1);
-    u.crit = def.traits.includes('elf') ? b.elfCrit : 0;
-    u.reduce = def.traits.includes('knight') ? b.knightReduce : 0;
-    u.isDwarf = def.traits.includes('dwarf');
-    u.isElf = def.traits.includes('elf');
-    u.isKnight = def.traits.includes('knight');
-    u.areaMult = def.traits.includes('mage') ? b.mageRadius : 1;
+
+    let atk = def.atk * m;
+    if (has('warrior')) atk *= 1 + b.warriorAtk;
+    atk *= 1 + 0.4 * count(it, 'sword');
+    if (this.hasAug('focusfire')) atk *= ranged ? 1.4 : melee ? 0.85 : 1;
+    u.atk = atk;
+
+    let as = def.as;
+    if (has('archer')) as *= 1 + b.archerAs;
+    as *= 1 + 0.4 * count(it, 'bow');
+    if (melee && this.hasAug('charge')) as *= 1.4;
+    u.as = as;
+    u.ms = def.ms * (melee && this.hasAug('charge') ? 1.5 : 1);
+    u.range = def.range + (def.range > 100 ? 80 * count(it, 'scope') : 0);
+    u.crit = (has('elf') ? b.elfCrit : 0) + (this.hasAug('deadeye') ? 0.15 : 0) + 0.2 * count(it, 'scope');
+    u.critMult = has('elf') ? b.elfCritMult : 2;
+    u.reduce = Math.min(0.75, (has('knight') ? b.knightReduce : 0) + 0.25 * count(it, 'armor'));
+    u.lifesteal = (has('warrior') ? b.warriorLs : 0) + (this.hasAug('bloodlust') ? 0.12 : 0) + 0.25 * count(it, 'scythe');
+    u.manaStart = Math.min(90, (this.hasAug('manaflow') ? 50 : 0) + 50 * count(it, 'crystal'));
+    u.manaGain = (has('mage') ? b.mageMana : 1) * (this.hasAug('manaflow') ? 1.4 : 1) * (1 + 0.5 * count(it, 'crystal'));
+    u.isDwarf = has('dwarf');
+    u.isElf = has('elf');
+    u.areaMult = has('mage') ? b.mageRadius : 1;
     u.healMult = b.clericHeal;
-    u.pierce = (def.pierce || 0) + (def.attack === 'arrow' && def.traits.includes('archer') ? b.archerPierce : 0);
+    u.pierce = (def.pierce || 0) + (def.attack === 'arrow' && has('archer') ? b.archerPierce : 0);
+    u.split = count(it, 'split');
+    u.rage = count(it, 'rage');
+    u.taunts = def.role === 'tank' || it.includes('taunt');
+    u.tauntR = TAUNT.radius * (has('knight') ? b.knightTauntR : 1);
+    u.tauntShield = has('knight') && b.knightShield;
+    u.multishot = def.attack === 'arrow' && has('archer') && this.hasAug('multishot');
+    u.canHitFlying = !melee;
+    u.owner = u;
   }
 
   clearFighter(u) {
@@ -451,7 +707,7 @@ class Game {
   wavePreview(n = this.wave) {
     const w = WAVES[n - 1];
     if (!w) return [];
-    return w.groups.map(([k, c]) => ({ key: k, name: ENEMIES[k].name, count: c }));
+    return w.groups.map(([k, c, e]) => ({ key: k, name: (e ? '정예 ' : '') + ENEMIES[k].name, count: c, elite: !!e, flying: !!ENEMIES[k].flying }));
   }
 
   startBattle() {
@@ -465,43 +721,52 @@ class Game {
     this.projectiles = [];
     this.pendingExplosions = [];
     this.bonus = this.computeBonuses();
-    for (const u of this.board) this.makeFighter(u, false);
+    for (const u of this.board) {
+      u.stats = { dmg: 0, taken: 0, heal: 0 };
+      this.makeFighter(u, false);
+    }
     this.buildSpawnQueue();
+    this.events.push({ type: 'waveStart', boss: !!WAVES[this.wave - 1].boss });
     return true;
   }
 
   buildSpawnQueue() {
     const w = WAVES[this.wave - 1];
-    const list = [];
-    const bosses = [];
-    for (const [k, c] of w.groups) for (let i = 0; i < c; i++) (ENEMIES[k].boss ? bosses : list).push(k);
-    // 섞기
+    const list = [], special = [];
+    for (const [k, c, e] of w.groups) {
+      for (let i = 0; i < c; i++) (ENEMIES[k].boss || e ? special : list).push({ kind: k, elite: !!e });
+    }
     for (let i = list.length - 1; i > 0; i--) {
       const j = Math.floor(this.rng() * (i + 1));
       [list[i], list[j]] = [list[j], list[i]];
     }
-    // 적은 몇 개의 큰 무리로 몰려온다 (물량이 화면에 쌓이도록)
     const packs = Math.max(2, Math.round(list.length / 45));
-    this.spawnQueue = list.map((k, i) => {
+    this.spawnQueue = list.map((s, i) => {
       const pack = Math.floor((i / list.length) * packs);
-      return { t: (pack / packs) * w.duration + this.rng() * 2.2, kind: k };
+      return { t: (pack / packs) * w.duration + this.rng() * 2.2, ...s };
     });
-    bosses.forEach(k => this.spawnQueue.push({ t: w.duration * 0.35, kind: k }));
+    special.forEach((s, i) => this.spawnQueue.push({ t: w.duration * (0.3 + 0.25 * i), ...s }));
     this.spawnQueue.sort((a, b) => a.t - b.t);
   }
 
-  spawnEnemy(kind, x, y) {
+  spawnEnemy(kind, x, y, elite = false) {
     const def = ENEMIES[kind];
-    const hpMult = 1 + WAVE_HP_GROWTH * (this.wave - 1);
+    const hpMult = (1 + WAVE_HP_GROWTH * (this.wave - 1)) * (elite ? ELITE.hp : 1);
     const e = {
-      kind, def,
+      kind, def, elite,
       x: x ?? FIELD.spawnX + this.rng() * 30,
       y: y ?? FIELD.top + 24 + this.rng() * (FIELD.bottom - FIELD.top - 48),
       hp: def.hp * hpMult, maxHp: def.hp * hpMult,
-      alive: true, stun: 0, cd: this.rng() * 1, summonCd: def.summon ? def.summon.cd * 0.5 : 0,
+      size: def.size * (elite ? ELITE.size : 1),
+      dps: def.dps * (elite ? ELITE.dps : 1),
+      baseDmg: elite ? ELITE.baseDmg : def.baseDmg,
+      speed: def.speed * (elite ? 0.85 : 1),
+      alive: true, stun: 0, flash: 0, taunt: null,
+      cd: this.rng() * 1, summonCd: def.summon ? def.summon.cd * 0.5 : 0,
       wobble: this.rng() * Math.PI * 2,
     };
     if (def.boss) this.events.push({ type: 'boss', name: def.name });
+    if (elite) this.events.push({ type: 'elite', name: def.name });
     this.enemies.push(e);
     return e;
   }
@@ -511,7 +776,8 @@ class Game {
     if (this.phase !== 'battle') return;
     this.time += dt;
     while (this.spawnQueue.length && this.spawnQueue[0].t <= this.time) {
-      this.spawnEnemy(this.spawnQueue.shift().kind);
+      const s = this.spawnQueue.shift();
+      this.spawnEnemy(s.kind, undefined, undefined, s.elite);
     }
     const fighters = this.board.filter(u => u.alive);
     this.updateFighters(fighters, dt);
@@ -529,23 +795,21 @@ class Game {
     if (this.spawnQueue.length === 0 && this.enemies.length === 0) this.endWave();
   }
 
-  nearestEnemy(p, maxD = Infinity) {
+  nearestEnemy(p, flying = true, maxD = Infinity) {
     let best = null, bd = maxD * maxD;
     for (const e of this.enemies) {
-      if (!e.alive) continue;
+      if (!e.alive || (!flying && e.def.flying)) continue;
       const d = dist2(p, e);
       if (d < bd) { bd = d; best = e; }
     }
     return best;
   }
 
-  enemiesInRadius(p, r) {
-    const r2 = r * r;
-    return this.enemies.filter(e => e.alive && dist2(p, e) <= (r + e.def.size) ** 2 * (r2 > 0 ? 1 : 0));
+  enemiesInRadius(p, r, flying = true) {
+    return this.enemies.filter(e => e.alive && (flying || !e.def.flying) && dist2(p, e) <= (r + e.size) ** 2);
   }
 
   updateFighters(fighters, dt) {
-    // 엘프 치유사 공속 오라
     for (const u of fighters) u.haste = 1;
     for (const h of fighters) {
       const def = UNITS[h.key];
@@ -553,33 +817,62 @@ class Game {
       for (const u of fighters) if (dist2(u, h) <= def.healRadius ** 2) u.haste = Math.max(u.haste, 1 + def.hasteAura);
     }
 
+    // 원거리 유닛은 앞줄(탱커·근접) 바로 뒤까지는 따라 나가서 지원 사격한다
+    let front = 0;
+    for (const u of fighters) if (isMeleeRole(UNITS[u.key])) front = Math.max(front, u.x);
+
     for (const u of fighters) {
       const def = UNITS[u.key];
-      u.cd -= dt * u.haste;
+      const leash = def.role === 'ranged' ? Math.max(u.leashX, front - 70) : u.leashX;
+      const rate = u.haste * (u.rage && u.hp < u.maxHp * 0.5 ? 1 + 0.7 * u.rage : 1);
+      u.cd -= dt * rate;
+
+      if (u.taunts) {
+        u.tauntCd -= dt;
+        if (u.tauntCd <= 0) {
+          const near = this.enemiesInRadius(u, u.tauntR, false).filter(e => !e.def.boss);
+          if (near.length) {
+            for (const e of near) e.taunt = { by: u, t: TAUNT.dur };
+            u.tauntCd = TAUNT.cd;
+            if (u.tauntShield) u.shield = u.maxHp * 0.15;
+            this.events.push({ type: 'taunt', x: u.x, y: u.y, r: u.tauntR });
+          } else u.tauntCd = 0.4;
+        }
+      }
+
       if (def.attack === 'heal') { this.updateHealer(u, def, fighters, dt); continue; }
 
       u.retarget -= dt;
       if (!u.target || !u.target.alive || u.retarget <= 0) {
-        u.target = this.nearestEnemy(u);
+        u.target = this.nearestEnemy(u, u.canHitFlying);
         u.retarget = 0.25;
+      }
+      // 근접 유닛은 비행 적을 쫓아가진 못하지만, 바로 옆을 지나가면 칠 수 있다
+      if (!u.canHitFlying && u.cd <= 0) {
+        let fl = null, fd = (u.range + 14) ** 2;
+        for (const e of this.enemies) {
+          if (!e.alive || !e.def.flying) continue;
+          const dd = dist2(u, e);
+          if (dd < fd) { fd = dd; fl = e; }
+        }
+        if (fl) { u.cd = 1 / u.as; this.attack(u, def, fl); continue; }
       }
       const t = u.target;
       if (!t) continue;
       const d = Math.sqrt(dist2(u, t));
-      const reach = def.range + t.def.size;
+      const reach = u.range + t.size;
       if (d > reach) {
-        const step = Math.min(def.ms * dt, d - reach + 1);
+        const step = Math.min(u.ms * dt, d - reach + 1);
         u.x += ((t.x - u.x) / d) * step;
         u.y += ((t.y - u.y) / d) * step;
-        // 남은 적이 다 나왔으면 진형을 풀고 끝까지 추격
-        u.x = clamp(u.x, FIELD.baseX + 10, this.spawnQueue.length ? u.leashX : FIELD.width - 10);
+        u.x = clamp(u.x, FIELD.baseX + 10, this.spawnQueue.length ? leash : FIELD.width - 10);
         u.y = clamp(u.y, FIELD.top + 10, FIELD.bottom - 10);
       } else if (u.cd <= 0) {
         u.cd = 1 / u.as;
         u.facing = Math.atan2(t.y - u.y, t.x - u.x);
         this.attack(u, def, t);
         if (def.skill) {
-          u.mana += 12;
+          u.mana += 12 * u.manaGain;
           if (u.mana >= 100) { u.mana = 0; this.castSkill(u, def, t); }
         }
       }
@@ -594,41 +887,77 @@ class Game {
     }
     if (!best) return;
     const d = Math.sqrt(dist2(u, best));
-    if (d > def.range) {
-      const step = def.ms * dt;
+    if (d > u.range) {
+      const step = u.ms * dt;
       u.x += ((best.x - u.x) / d) * step;
       u.y += ((best.y - u.y) / d) * step;
     } else if (u.cd <= 0) {
       u.cd = 1 / u.as;
       const amount = u.atk * u.healMult;
       const targets = def.healRadius ? fighters.filter(f => dist2(f, best) <= def.healRadius ** 2) : [best];
-      for (const f of targets) f.hp = Math.min(f.maxHp, f.hp + amount);
-      this.events.push({ type: 'heal', x: best.x, y: best.y, r: def.healRadius || 0, from: { x: u.x, y: u.y } });
+      for (const f of targets) {
+        const healed = Math.min(f.maxHp - f.hp, amount);
+        f.hp += healed;
+        u.stats.heal += healed;
+      }
+      this.events.push({ type: 'heal', x: best.x, y: best.y, r: def.healRadius || 0 });
+    }
+  }
+
+  fireArrow(u, t, angOff = 0) {
+    const a = Math.atan2(t.y - u.y, t.x - u.x) + angOff;
+    this.projectiles.push({
+      kind: 'arrow', x: u.x, y: u.y, vx: Math.cos(a) * 640, vy: Math.sin(a) * 640,
+      dmg: u.atk, pierce: u.pierce, hit: new Set(), src: u, life: 0.9,
+    });
+  }
+
+  splitHit(u, t, dmg) {
+    if (!u.split) return;
+    let near = null, bd = 100 * 100;
+    for (const e of this.enemies) {
+      if (!e.alive || e === t || (!u.canHitFlying && e.def.flying)) continue;
+      const d = dist2(e, t);
+      if (d < bd) { bd = d; near = e; }
+    }
+    if (near) {
+      this.events.push({ type: 'lightning', pts: [{ x: t.x, y: t.y }, { x: near.x, y: near.y }], small: true, color: '#c9a0ff' });
+      this.damage(near, dmg * 0.6 * u.split, u);
     }
   }
 
   attack(u, def, t) {
-    const src = u;
     switch (def.attack) {
       case 'melee':
-        this.damage(t, u.atk, src);
-        if (u.isKnight && this.bonus.knightPush && t.alive && !t.def.boss) t.x += 22;
+        this.damage(t, u.atk, u);
+        this.splitHit(u, t, u.atk);
         this.events.push({ type: 'slash', x: t.x, y: t.y });
         break;
-      case 'arrow': {
-        const d = Math.sqrt(dist2(u, t)) || 1;
-        this.projectiles.push({
-          kind: 'arrow', x: u.x, y: u.y, vx: ((t.x - u.x) / d) * 620, vy: ((t.y - u.y) / d) * 620,
-          dmg: u.atk, pierce: u.pierce, hit: new Set(), src, life: 0.9,
-        });
+      case 'cleave': {
+        this.damage(t, u.atk, u);
+        for (const e of this.enemiesInRadius(t, def.radius, false)) if (e !== t) this.damage(e, u.atk * 0.6, u, true);
+        this.splitHit(u, t, u.atk);
+        this.events.push({ type: 'cleave', x: t.x, y: t.y, r: def.radius });
         break;
       }
+      case 'spin': {
+        const r = def.radius;
+        for (const e of this.enemiesInRadius(u, r, true)) this.damage(e, u.atk, u, true);
+        this.events.push({ type: 'spin', x: u.x, y: u.y, r });
+        break;
+      }
+      case 'arrow':
+        this.fireArrow(u, t, u.multishot ? -0.08 : 0);
+        if (u.multishot) this.fireArrow(u, t, 0.08);
+        if (u.split) this.splitHit(u, t, u.atk);
+        this.events.push({ type: 'shoot' });
+        break;
       case 'chain': {
         const hit = new Set([t]);
         const pts = [{ x: u.x, y: u.y }, { x: t.x, y: t.y }];
         let cur = t, dmg = u.atk;
-        this.damage(t, dmg, src);
-        for (let i = 0; i < def.chains; i++) {
+        this.damage(t, dmg, u);
+        for (let i = 0; i < def.chains + u.split; i++) {
           let next = null, bd = (def.chainRange * u.areaMult) ** 2;
           for (const e of this.enemies) {
             if (!e.alive || hit.has(e)) continue;
@@ -639,7 +968,7 @@ class Game {
           hit.add(next);
           dmg *= 0.85;
           pts.push({ x: next.x, y: next.y });
-          this.damage(next, dmg, src);
+          this.damage(next, dmg, u, true);
           cur = next;
         }
         this.events.push({ type: 'lightning', pts });
@@ -651,10 +980,10 @@ class Game {
         for (const e of this.enemies) {
           if (!e.alive) continue;
           const dx = e.x - u.x, dy = e.y - u.y;
-          if (dx * dx + dy * dy > (r + e.def.size) ** 2) continue;
+          if (dx * dx + dy * dy > (r + e.size) ** 2) continue;
           let da = Math.abs(Math.atan2(dy, dx) - ang);
           if (da > Math.PI) da = 2 * Math.PI - da;
-          if (da < 0.6) this.damage(e, u.atk, src);
+          if (da < 0.6) this.damage(e, u.atk, u, true);
         }
         this.events.push({ type: 'cone', x: u.x, y: u.y, ang, r });
         break;
@@ -666,8 +995,9 @@ class Game {
         const speed = def.attack === 'shell' ? 380 : 480;
         this.projectiles.push({
           kind: def.attack, x: u.x, y: u.y, tx: t.x, ty: t.y, vx: ((t.x - u.x) / d) * speed, vy: ((t.y - u.y) / d) * speed,
-          life: d / speed, dmg: u.atk, radius, src,
+          life: d / speed, dmg: u.atk, radius, src: u,
         });
+        if (def.attack === 'shell') this.events.push({ type: 'cannon' });
         break;
       }
     }
@@ -677,15 +1007,16 @@ class Game {
     const s = def.skill;
     this.events.push({ type: 'skill', name: s.name, x: u.x, y: u.y });
     const m = ECONOMY.starMult[u.star - 1];
-    if (s.kind === 'stun') {
-      for (const e of this.enemiesInRadius(u, s.radius)) {
+    if (s.kind === 'stun' || s.kind === 'leap') {
+      if (s.kind === 'leap') { u.x = t.x - 20; u.y = t.y; }
+      for (const e of this.enemiesInRadius(u, s.radius, false)) {
         if (!e.def.boss) e.stun = s.dur;
-        this.damage(e, s.dmg * m, u);
+        this.damage(e, s.dmg * m, u, true);
       }
-      this.events.push({ type: 'blast', x: u.x, y: u.y, r: s.radius, color: '#ffe680' });
+      this.events.push({ type: 'blast', x: u.x, y: u.y, r: s.radius, color: s.kind === 'leap' ? '#ff9a5a' : '#ffe680', big: true });
     } else if (s.kind === 'meteor' || s.kind === 'rain') {
       const r = s.radius * (s.kind === 'meteor' ? u.areaMult : 1);
-      for (const e of this.enemiesInRadius(t, r)) this.damage(e, s.dmg * m, u);
+      for (const e of this.enemiesInRadius(t, r)) this.damage(e, s.dmg * m, u, true);
       this.events.push({ type: 'blast', x: t.x, y: t.y, r, color: s.kind === 'meteor' ? '#ff7a3d' : '#d8f07a', big: true });
     } else if (s.kind === 'bigshell') {
       const d = Math.sqrt(dist2(u, t)) || 1;
@@ -696,23 +1027,19 @@ class Game {
     }
   }
 
-  damage(e, amount, src, quiet = false) {
+  damage(e, amount, src, aoe = false, quiet = false) {
     if (!e.alive) return;
     let dmg = amount, crit = false;
-    if (src && src.crit && this.rng() < src.crit) {
-      dmg *= 2; crit = true;
-    }
+    if (aoe && e.def.aoeResist) dmg *= 1 - e.def.aoeResist;
+    if (src && src.crit && this.rng() < src.crit) { dmg *= src.critMult || 2; crit = true; }
+    const dealt = Math.min(dmg, e.hp);
     e.hp -= dmg;
-    this.events.push({ type: 'hit', x: e.x, y: e.y - e.def.size, dmg, crit, quiet });
-    if (crit && src.isElf && this.bonus.elfLightning) {
-      // 엘프 4: 치명타 시 번개가 근처 적 2마리에게
-      const near = this.enemies.filter(o => o.alive && o !== e && dist2(o, e) < 120 * 120).slice(0, 2);
-      for (const o of near) {
-        this.events.push({ type: 'lightning', pts: [{ x: e.x, y: e.y }, { x: o.x, y: o.y }], small: true });
-        o.hp -= amount * 0.5;
-        if (o.hp <= 0) this.kill(o, src);
-      }
-    }
+    e.flash = 0.09;
+    if (dmg >= 45 && !e.def.boss && !e.elite) e.x += 5;
+    const owner = src && src.owner;
+    if (owner && owner.stats) owner.stats.dmg += dealt;
+    if (src && src.lifesteal && src.alive) src.hp = Math.min(src.maxHp, src.hp + dealt * src.lifesteal);
+    this.events.push({ type: 'hit', x: e.x, y: e.y - e.size, dmg, crit, quiet, resist: aoe && !!e.def.aoeResist });
     if (e.hp <= 0) this.kill(e, src);
   }
 
@@ -721,20 +1048,28 @@ class Game {
     e.alive = false;
     this.kills++;
     this.waveKills++;
-    this.events.push({ type: 'death', x: e.x, y: e.y, color: e.def.color, size: e.def.size, boss: !!e.def.boss });
+    this.events.push({ type: 'death', x: e.x, y: e.y, color: e.def.color, size: e.size, boss: !!e.def.boss, elite: e.elite, flying: !!e.def.flying });
+    const owner = src && src.owner;
     if (src && src.isDwarf && this.bonus.dwarfExplode > 0) {
-      this.pendingExplosions.push({ x: e.x, y: e.y, dmg: e.maxHp * this.bonus.dwarfExplode, r: this.bonus.dwarfRadius });
+      this.pendingExplosions.push({ x: e.x, y: e.y, dmg: e.maxHp * this.bonus.dwarfExplode, r: this.bonus.dwarfRadius, chain: this.bonus.dwarfChain, owner });
+    } else if (this.hasAug('volatile')) {
+      this.pendingExplosions.push({ x: e.x, y: e.y, dmg: e.maxHp * 0.1, r: 35, chain: false, owner, small: true });
+    }
+    if (e.def.boss || e.elite) {
+      const keys = Object.keys(RELICS);
+      const key = keys[Math.floor(this.rng() * keys.length)];
+      const kept = this.addRelic(key);
+      this.events.push({ type: 'relic', key, x: e.x, y: e.y, kept });
     }
   }
 
   processExplosions() {
-    // 드워프 폭발: 이번 프레임에 쌓인 것만 처리하고, 그 폭발로 죽은 적의 폭발은 다음 프레임 (연쇄가 눈에 보이게)
     const list = this.pendingExplosions;
     this.pendingExplosions = [];
-    const dwarfSrc = { isDwarf: true, crit: 0 };
     for (const ex of list) {
-      this.events.push({ type: 'blast', x: ex.x, y: ex.y, r: ex.r, color: '#ff9a3d', chain: true });
-      for (const e of this.enemiesInRadius(ex, ex.r)) this.damage(e, ex.dmg, dwarfSrc, true);
+      this.events.push({ type: 'blast', x: ex.x, y: ex.y, r: ex.r, color: ex.small ? '#d0d0a0' : '#ff9a3d', chain: true });
+      const src = { isDwarf: ex.chain, owner: ex.owner, crit: 0 };
+      for (const e of this.enemiesInRadius(ex, ex.r, true)) this.damage(e, ex.dmg, src, true, true);
     }
   }
 
@@ -744,22 +1079,21 @@ class Game {
       if (p.kind === 'arrow') {
         for (const e of this.enemies) {
           if (!e.alive || p.hit.has(e)) continue;
-          if (dist2(p, e) <= (e.def.size + 5) ** 2) {
+          if (dist2(p, e) <= (e.size + 5) ** 2) {
             p.hit.add(e);
             this.damage(e, p.dmg, p.src);
             if (p.hit.size > p.pierce) { p.life = 0; break; }
           }
         }
       } else if (p.life <= 0) {
-        for (const e of this.enemiesInRadius({ x: p.tx, y: p.ty }, p.radius)) this.damage(e, p.dmg, p.src);
-        this.events.push({ type: 'blast', x: p.tx, y: p.ty, r: p.radius, color: p.kind === 'shell' ? '#ffb347' : '#c49bff', big: p.big });
+        for (const e of this.enemiesInRadius({ x: p.tx, y: p.ty }, p.radius)) this.damage(e, p.dmg, p.src, true);
+        this.events.push({ type: 'blast', x: p.tx, y: p.ty, r: p.radius, color: p.kind === 'shell' ? '#ffb347' : '#c49bff', big: p.big, boom: true });
       }
     }
     this.projectiles = this.projectiles.filter(p => p.life > 0);
   }
 
   updateEnemies(fighters, dt) {
-    // 간단한 공간 해시로 적끼리 겹침 완화
     const cellSize = 18, grid = new Map();
     for (const e of this.enemies) {
       if (!e.alive || e.def.flying) continue;
@@ -772,9 +1106,9 @@ class Game {
       if (!e.alive) continue;
       const def = e.def;
       e.cd -= dt;
+      e.flash = Math.max(0, e.flash - dt);
       if (e.stun > 0) { e.stun -= dt; continue; }
 
-      // 리치 소환
       if (def.summon) {
         e.summonCd -= dt;
         if (e.summonCd <= 0) {
@@ -782,13 +1116,18 @@ class Game {
           for (let i = 0; i < def.summon.count; i++) {
             this.spawnEnemy(def.summon.kind, e.x + 20 + this.rng() * 40, clamp(e.y + (this.rng() - 0.5) * 120, FIELD.top + 10, FIELD.bottom - 10));
           }
-          this.events.push({ type: 'blast', x: e.x, y: e.y, r: 70, color: '#7b8cff' });
+          this.events.push({ type: 'blast', x: e.x, y: e.y, r: 70, color: '#7b8cff', enemy: true });
         }
       }
 
-      let moving = true;
+      // 목표 아군: 도발 > 가장 가까운 아군
       let near = null, nd = Infinity;
-      if (!def.flying) {
+      if (e.taunt) {
+        e.taunt.t -= dt;
+        if (e.taunt.t <= 0 || !e.taunt.by.alive) e.taunt = null;
+        else { near = e.taunt.by; nd = Math.sqrt(dist2(e, near)); }
+      }
+      if (!near && (!def.flying || def.breath)) {
         for (const f of fighters) {
           if (!f.alive) continue;
           const d = dist2(e, f);
@@ -797,39 +1136,44 @@ class Game {
         nd = Math.sqrt(nd);
       }
 
-      let slow = 1;
+      let moving = true, slow = 1;
       if (def.ranged && near && nd <= def.ranged.range) {
-        slow = 0.35; // 원거리 적은 쏘면서 천천히 전진 (멈춰서 버티지 않게)
+        slow = 0.35;
         if (e.cd <= 0) {
           e.cd = def.ranged.cd;
-          this.hurtFighter(near, def.ranged.dmg);
+          this.hurtFighter(near, def.ranged.dmg * (e.elite ? ELITE.dps : 1));
           this.events.push({ type: 'eshot', from: { x: e.x, y: e.y }, to: { x: near.x, y: near.y } });
+        }
+      } else if (def.breath && near && nd <= def.breath.range) {
+        slow = 0.3;
+        if (e.cd <= 0) {
+          e.cd = def.breath.cd;
+          for (const f of fighters) if (f.alive && dist2(f, near) <= def.breath.radius ** 2) this.hurtFighter(f, def.breath.dmg);
+          this.events.push({ type: 'breath', from: { x: e.x, y: e.y }, to: { x: near.x, y: near.y }, r: def.breath.radius });
         }
       } else if (def.slam && near && nd <= def.slam.radius) {
         moving = false;
         if (e.cd <= 0) {
           e.cd = def.slam.cd;
           for (const f of fighters) if (f.alive && dist2(f, e) <= def.slam.radius ** 2) this.hurtFighter(f, def.slam.dmg);
-          this.events.push({ type: 'blast', x: e.x, y: e.y, r: def.slam.radius, color: '#a3c46a', enemy: true });
+          this.events.push({ type: 'blast', x: e.x, y: e.y, r: def.slam.radius, color: '#a3c46a', enemy: true, boom: true });
         }
-      } else if (def.dps > 0 && near && nd <= def.size + 16) {
+      } else if (e.dps > 0 && near && nd <= e.size + 16) {
         moving = false;
-        this.hurtFighter(near, def.dps * dt);
+        this.hurtFighter(near, e.dps * dt);
       }
 
       if (moving) {
-        let vx = -def.speed * slow, vy = Math.sin(this.time * 2 + e.wobble) * def.speed * 0.15 * slow;
-        // 가까운 아군에게 끌려감 (탱커가 떼를 붙잡는 느낌)
-        if (near && def.dps > 0 && nd < 70) {
-          vx = ((near.x - e.x) / nd) * def.speed;
-          vy = ((near.y - e.y) / nd) * def.speed;
+        let vx = -e.speed * slow, vy = Math.sin(this.time * 2 + e.wobble) * e.speed * 0.15 * slow;
+        if (near && (e.dps > 0 || def.slam) && (nd < AGGRO_RANGE || e.taunt)) {
+          vx = ((near.x - e.x) / nd) * e.speed;
+          vy = ((near.y - e.y) / nd) * e.speed;
         }
         e.x += vx * dt;
         e.y += vy * dt;
       }
 
       if (!def.flying) {
-        // 겹침 밀어내기
         const cx = (e.x / cellSize) | 0, cy = (e.y / cellSize) | 0;
         for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
           const list = grid.get((cx + ox) * 1000 + cy + oy);
@@ -837,7 +1181,7 @@ class Game {
           for (const o of list) {
             if (o === e) continue;
             const dx = e.x - o.x, dy = e.y - o.y;
-            const min = (def.size + o.def.size) * 0.8;
+            const min = (e.size + o.size) * 0.8;
             const d2 = dx * dx + dy * dy;
             if (d2 > 0 && d2 < min * min) {
               const d = Math.sqrt(d2), push = ((min - d) / d) * 0.25;
@@ -846,43 +1190,68 @@ class Game {
           }
         }
       }
-      e.y = clamp(e.y, FIELD.top + def.size, FIELD.bottom - def.size);
+      e.y = clamp(e.y, FIELD.top + e.size, FIELD.bottom - e.size);
+      if (e.x > FIELD.spawnX + 40) e.x = FIELD.spawnX + 40;
 
       if (e.x <= FIELD.baseX) {
         e.alive = false;
-        this.hp -= def.baseDmg;
-        this.baseHits += def.baseDmg;
-        this.events.push({ type: 'baseHit', y: e.y, dmg: def.baseDmg });
+        this.hp -= e.baseDmg;
+        this.baseHits += e.baseDmg;
+        this.events.push({ type: 'baseHit', y: e.y, dmg: e.baseDmg });
       }
     }
   }
 
   hurtFighter(f, dmg) {
     if (!f.alive) return;
-    f.hp -= dmg * (1 - f.reduce);
+    let d = dmg * (1 - f.reduce);
+    if (f.shield > 0) { const a = Math.min(f.shield, d); f.shield -= a; d -= a; }
+    f.hp -= d;
+    if (f.stats) f.stats.taken += d;
     if (f.hp <= 0) {
       f.alive = false;
       this.events.push({ type: 'fighterDeath', x: f.x, y: f.y });
     }
   }
 
+  // 테스트용: 현재 웨이브를 바로 끝냄
+  devSkip() {
+    if (this.phase === 'prep') {
+      if (this.board.length === 0) return false;
+      this.startBattle();
+    }
+    if (this.phase !== 'battle') return false;
+    this.waveKills += this.spawnQueue.length + this.enemies.length;
+    this.kills += this.spawnQueue.length + this.enemies.length;
+    for (const s of [...this.spawnQueue, ...this.enemies]) {
+      if (ENEMIES[s.kind].boss || s.elite) {
+        const keys = Object.keys(RELICS);
+        this.addRelic(keys[Math.floor(this.rng() * keys.length)]);
+      }
+    }
+    this.spawnQueue = [];
+    this.enemies = [];
+    this.endWave();
+    return true;
+  }
+
   endWave() {
     const w = WAVES[this.wave - 1];
-    const interest = Math.min(Math.floor(this.gold / ECONOMY.interestPer), ECONOMY.interestMax);
     const settle = {
       wave: this.wave,
       kills: this.waveKills,
       baseHits: this.baseHits,
       base: ECONOMY.waveIncome,
-      interest,
+      interest: this.interest(),
       kingdom: this.bonus.kingdomGold,
       boss: w.boss ? ECONOMY.bossBonus : 0,
-      heal: this.bonus.clericBase && this.hp < ECONOMY.baseHp ? this.bonus.clericBase : 0,
+      plunder: this.hasAug('plunder') ? Math.floor(this.waveKills / 25) : 0,
+      heal: this.bonus.clericBase && this.hp < this.baseMaxHp ? Math.min(this.bonus.clericBase, this.baseMaxHp - this.hp) : 0,
       popUp: ECONOMY.popUpAfterWave.includes(this.wave),
     };
-    settle.total = settle.base + settle.interest + settle.kingdom + settle.boss;
+    settle.total = settle.base + settle.interest + settle.kingdom + settle.boss + settle.plunder;
     this.gold += settle.total;
-    this.hp = Math.min(ECONOMY.baseHp, this.hp + settle.heal);
+    this.hp = Math.min(this.baseMaxHp, this.hp + settle.heal);
     if (settle.popUp) this.pop++;
     this.lastSettle = settle;
     this.enemies = [];
@@ -895,13 +1264,28 @@ class Game {
       return;
     }
     this.wave++;
-    this.phase = 'prep';
     this.rollShop();
+    if (ECONOMY.augmentWaves.includes(this.wave - 1)) {
+      this.augOffer = this.makeAugOffer();
+      this.phase = 'augment';
+    } else {
+      this.phase = 'prep';
+    }
   }
 }
-// ---- main.js
-// 화면 그리기와 입력. 게임 규칙은 전부 sim.js에 있다.
 
+function augName(a) {
+  if (a.key === 'emblem') return `${TRAITS[a.trait].name} 문장`;
+  return AUGMENTS[a.key].name;
+}
+function augDesc(a) {
+  if (a.key === 'emblem') return `${TRAITS[a.trait].name} 특성 수 +1`;
+  return AUGMENTS[a.key].desc;
+}
+
+// ===== main.js =====
+// 화면 그리기와 입력. 게임 규칙은 전부 sim.js에 있다.
+// v2: 증강 선택 창, 유물 장착, 통계 패널, 시너지 툴팁, 타격감, 효과음
 const W = FIELD.width, H = FIELD.height;
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -910,30 +1294,46 @@ const params = new URLSearchParams(location.search);
 let game = new Game(params.has('seed') ? +params.get('seed') : undefined);
 let speed = 1;
 let paused = false;
-const fx = [];        // 이펙트
-const texts = [];     // 떠오르는 글자
+let showStats = true;
+let statTab = 0;          // 0 딜량, 1 받은 피해, 2 힐량
+const fx = [];            // 이펙트
+const texts = [];         // 떠오르는 글자
 let shake = 0;
+let hitStop = 0;
 let wallFlash = 0;
 let killPulse = 0;
-let banner = { text: '왕국의 성벽을 지켜라', sub: '상점에서 유닛을 사고 → 격자에 끌어다 놓고 → 전투 시작', t: 5 };
+let streakNext = 100;
+let banner = { text: '왕국의 성벽을 지켜라', sub: '상점에서 유닛 구매 → 격자에 배치 → 전투 시작 (20웨이브)', t: 5 };
 let settlePanel = null;
-let mouse = { x: 0, y: 0, down: false };
-let drag = null;      // { uid, x, y, from }
-let hover = null;
+let mouse = { x: -100, y: -100, down: false };
+let drag = null;          // { uid } 또는 { relic: slot }
+let pinned = null;        // 터치: 길게 누른 위치의 툴팁 고정 { x, y, t }
+let press = null;         // { x, y, t, touch, shop }
 
 // ---------- 레이아웃 ----------
 const UI = {
   bench: { x: 196, y: 566, size: 72, gap: 6 },
+  relic: { x: 196, y: 652, size: 52, gap: 6 },
   shop: { x: 830, y: 566, w: 84, h: 146, gap: 6 },
   reroll: { x: 12, y: 566, w: 168, h: 66 },
   start: { x: 12, y: 642, w: 168, h: 70 },
-  speedBtn: { x: 1180, y: 12, w: 86, h: 34 },
-  pauseBtn: { x: 1086, y: 12, w: 86, h: 34 },
+  statsBtn: { x: 870, y: 12, w: 68, h: 34 },
+  muteBtn: { x: 946, y: 12, w: 60, h: 34 },
+  pauseBtn: { x: 1014, y: 12, w: 78, h: 34 },
+  speedBtn: { x: 1100, y: 12, w: 74, h: 34 },
+  skipBtn: { x: 1182, y: 12, w: 90, h: 34 },
+  stats: { x: 1064, y: 100, w: 208 },
 };
 const benchRect = i => ({ x: UI.bench.x + i * (UI.bench.size + UI.bench.gap), y: UI.bench.y, w: UI.bench.size, h: UI.bench.size });
+const relicRect = i => ({ x: UI.relic.x + i * (UI.relic.size + UI.relic.gap), y: UI.relic.y, w: UI.relic.size, h: UI.relic.size });
 const shopRect = i => ({ x: UI.shop.x + i * (UI.shop.w + UI.shop.gap), y: UI.shop.y, w: UI.shop.w, h: UI.shop.h });
 const shopArea = { x: UI.shop.x, y: UI.shop.y, w: 5 * (UI.shop.w + UI.shop.gap), h: UI.shop.h };
+const augRect = i => ({ x: W / 2 - 480 + i * 330, y: 230, w: 300, h: 230 });
+const statTabRect = i => ({ x: UI.stats.x + 6 + i * 66, y: UI.stats.y + 6, w: 64, h: 24 });
 const inRect = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+let restartRect = { x: W / 2 - 110, y: 520, w: 220, h: 56 };
+let synergyRects = [];
+let augChipRects = [];
 
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -953,14 +1353,19 @@ function toGame(e) {
   return { x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H };
 }
 
+function unitPos(u) {
+  return game.phase === 'battle' && u.alive !== undefined ? u : cellCenter(u.col, u.row);
+}
+
 function unitAt(p) {
   for (let i = 0; i < game.bench.length; i++) {
     const u = game.bench[i];
     if (u && inRect(p, benchRect(i))) return { u, from: 'bench' };
   }
+  if (p.y < FIELD.top || p.y > FIELD.bottom) return null;
   for (const u of game.board) {
-    const pos = game.phase === 'battle' && u.alive !== undefined ? u : cellCenter(u.col, u.row);
-    if ((p.x - pos.x) ** 2 + (p.y - pos.y) ** 2 < 26 * 26) return { u, from: 'board' };
+    const pos = unitPos(u);
+    if ((p.x - pos.x) ** 2 + (p.y - pos.y) ** 2 < 28 * 28) return { u, from: 'board' };
   }
   return null;
 }
@@ -972,27 +1377,51 @@ function gridCellAt(p) {
   return { col, row };
 }
 
+const cycleSpeed = () => { speed = speed === 1 ? 2 : speed === 2 ? 3 : 1; };
+
 canvas.addEventListener('pointerdown', e => {
+  initAudio();
   canvas.setPointerCapture(e.pointerId);
   const p = toGame(e);
+  const touch = e.pointerType === 'touch';
   mouse = { ...p, down: true };
-  if (game.phase === 'win' || game.phase === 'lose') {
-    if (inRect(p, restartRect)) restart();
+  pinned = null;
+  if (game.over) {
+    if (inRect(p, restartRect)) { play('click'); restart(); }
     return;
   }
-  if (settlePanel) { settlePanel = null; }
-  if (inRect(p, UI.speedBtn)) { speed = speed === 1 ? 2 : speed === 2 ? 3 : 1; return; }
-  if (inRect(p, UI.pauseBtn)) { paused = !paused; return; }
-  if (inRect(p, UI.reroll)) { if (game.reroll()) pop(UI.reroll.x + 84, UI.reroll.y + 10, `-${ECONOMY.reroll}골드`, '#ffd34d'); return; }
+  if (game.phase === 'augment') {
+    for (let i = 0; i < 3; i++) if (inRect(p, augRect(i))) { pickAugment(i); return; }
+    return;
+  }
+  if (settlePanel) settlePanel = null;
+  if (inRect(p, UI.speedBtn)) { cycleSpeed(); play('click'); return; }
+  if (inRect(p, UI.pauseBtn)) { paused = !paused; play('click'); return; }
+  if (inRect(p, UI.statsBtn)) { showStats = !showStats; play('click'); return; }
+  if (inRect(p, UI.muteBtn)) { toggleMute(); play('click'); return; }
+  if (inRect(p, UI.skipBtn)) { skipWave(); return; }
+  if (showStats) {
+    for (let i = 0; i < 3; i++) if (inRect(p, statTabRect(i))) { statTab = i; play('click'); return; }
+  }
+  if (inRect(p, UI.reroll)) { doReroll(); return; }
   if (inRect(p, UI.start)) { tryStart(); return; }
   for (let i = 0; i < game.shop.length; i++) {
-    if (inRect(p, shopRect(i)) && game.shop[i]) { buy(i); return; }
+    if (inRect(p, shopRect(i)) && game.shop[i]) {
+      // 터치에서 길게 누르면 구매 대신 정보 보기. 손을 뗄 때 구매.
+      press = { ...p, t: performance.now(), touch, shop: i };
+      return;
+    }
+  }
+  for (let i = 0; i < game.relics.length; i++) {
+    if (inRect(p, relicRect(i))) { drag = { relic: i, x: p.x, y: p.y }; press = { ...p, t: performance.now(), touch }; return; }
   }
   const hit = unitAt(p);
   if (hit) {
-    const canDrag = hit.from === 'bench' || game.phase === 'prep' || game.phase === 'battle';
-    if (canDrag) drag = { uid: hit.u.uid, x: p.x, y: p.y, from: hit.from, start: { ...p } };
+    drag = { uid: hit.u.uid, x: p.x, y: p.y, from: hit.from };
+    press = { ...p, t: performance.now(), touch };
+    return;
   }
+  press = { ...p, t: performance.now(), touch };
 });
 
 canvas.addEventListener('pointermove', e => {
@@ -1004,9 +1433,35 @@ canvas.addEventListener('pointermove', e => {
 canvas.addEventListener('pointerup', e => {
   const p = toGame(e);
   mouse.down = false;
-  if (!drag) return;
+  const pr = press;
+  press = null;
+  const held = pr ? performance.now() - pr.t : 0;
+  const moved = pr ? Math.hypot(p.x - pr.x, p.y - pr.y) : 99;
+  const longTouch = pr && pr.touch && held > 380 && moved < 12;
+
+  if (pr && pr.shop !== undefined) {
+    if (longTouch) { pinned = { x: pr.x, y: pr.y, t: 3 }; return; }
+    if (inRect(p, shopRect(pr.shop))) buy(pr.shop);
+    return;
+  }
+  if (!drag) {
+    if (longTouch || (pr && pr.touch && moved < 12)) pinned = { x: pr.x, y: pr.y, t: 3 };
+    if (pr && pr.touch) { mouse.x = -100; mouse.y = -100; }
+    return;
+  }
   const d = drag;
   drag = null;
+  if (pr && pr.touch && moved < 12) { pinned = { x: pr.x, y: pr.y, t: 3 }; mouse.x = -100; mouse.y = -100; return; }
+
+  if (d.relic !== undefined) {
+    const hit = unitAt(p);
+    if (!hit) return;
+    if (hit.u.items.length >= ECONOMY.maxItems) { pop(p.x, p.y - 30, `유물은 유닛당 ${ECONOMY.maxItems}개까지`, '#ff8080'); play('error'); return; }
+    const key = game.relics[d.relic];
+    if (game.equip(d.relic, hit.u.uid)) pop(p.x, p.y - 34, `${RELICS[key].name} 장착!`, RELICS[key].color, 16, 1.2);
+    return;
+  }
+
   const u = game.findUnit(d.uid);
   if (!u) return;
   if (inRect(p, shopArea)) {
@@ -1015,130 +1470,216 @@ canvas.addEventListener('pointerup', e => {
     return;
   }
   for (let i = 0; i < game.bench.length; i++) {
-    if (inRect(p, benchRect(i))) { game.moveUnit(d.uid, { type: 'bench', i }); return; }
+    if (inRect(p, benchRect(i))) {
+      if (!game.moveUnit(d.uid, { type: 'bench', i }) && game.phase === 'battle') { pop(p.x, p.y - 20, '전투 중엔 빈 칸으로만', '#ff8080'); play('error'); }
+      return;
+    }
   }
   const cell = gridCellAt(p);
   if (cell) {
     const ok = game.moveUnit(d.uid, { type: 'grid', ...cell });
     if (!ok && d.from === 'bench' && game.board.length >= game.pop && !game.unitAtCell(cell.col, cell.row)) {
-      pop(p.x, p.y - 30, `출전 인원 ${game.pop}명이 최대`, '#ff8080');
+      pop(p.x, p.y - 30, `출전 인원 ${game.pop}명이 최대`, '#ff8080'); play('error');
     } else if (!ok && game.phase === 'battle') {
-      pop(p.x, p.y - 30, '전투 중에는 빈 칸에만 투입', '#ff8080');
+      pop(p.x, p.y - 30, '전투 중에는 빈 칸에만 투입', '#ff8080'); play('error');
     }
   }
 });
 
 window.addEventListener('keydown', e => {
+  initAudio();
+  if (game.phase === 'augment' && ['Digit1', 'Digit2', 'Digit3'].includes(e.code)) { pickAugment(+e.code.slice(-1) - 1); return; }
   if (e.code === 'Space') { e.preventDefault(); tryStart(); }
-  if (e.code === 'KeyD') game.reroll();
-  if (e.code === 'KeyF') speed = speed === 1 ? 2 : speed === 2 ? 3 : 1;
+  if (e.code === 'KeyD') doReroll();
+  if (e.code === 'KeyF') cycleSpeed();
   if (e.code === 'KeyP') paused = !paused;
+  if (e.code === 'KeyM') toggleMute();
+  if (e.code === 'KeyT') showStats = !showStats;
+  if (e.code === 'KeyN') skipWave();
+  if (e.code === 'KeyG') { game.gold += 10; pop(500, 70, '+10 골드 (테스트)', '#ffd34d'); }
 });
+
+function doReroll() {
+  if (game.reroll()) { pop(UI.reroll.x + 84, UI.reroll.y + 10, `-${game.rerollCost()}골드`, '#ffd34d'); play('click'); }
+  else play('error');
+}
 
 function buy(i) {
   const key = game.shop[i];
   const r = shopRect(i);
-  if (game.gold < UNITS[key].cost) { pop(r.x + r.w / 2, r.y, '골드 부족', '#ff8080'); return; }
-  if (!game.buy(i)) { pop(r.x + r.w / 2, r.y, '대기석이 꽉 찼어요', '#ff8080'); return; }
+  if (game.gold < UNITS[key].cost) { pop(r.x + r.w / 2, r.y, '골드 부족', '#ff8080'); play('error'); return; }
+  if (!game.buy(i)) { pop(r.x + r.w / 2, r.y, '대기석이 꽉 찼어요', '#ff8080'); play('error'); }
+}
+
+function pickAugment(i) {
+  if (game.chooseAugment(i)) {
+    banner = { text: '증강 획득', sub: augName(game.augments.at(-1)), t: 1.8 };
+  }
+}
+
+function skipWave() {
+  if (game.phase === 'prep' && game.board.length) tryStart();
+  if (game.phase === 'battle') { game.devSkip(); pop(W / 2, 120, '테스트: 웨이브 건너뜀', '#9ff0ff', 18); }
 }
 
 function tryStart() {
   if (game.phase !== 'prep') return;
-  if (game.board.length === 0) { banner = { text: '유닛을 격자에 배치하세요', sub: '대기석의 유닛을 끌어다 놓으면 됩니다', t: 2 }; return; }
+  if (game.board.length === 0) { banner = { text: '유닛을 격자에 배치하세요', sub: '대기석의 유닛을 끌어다 놓으면 됩니다', t: 2 }; play('error'); return; }
   settlePanel = null;
   game.startBattle();
   const w = WAVES[game.wave - 1];
-  banner = { text: `웨이브 ${game.wave}`, sub: w.boss ? '보스 등장!' : `적 ${game.spawnQueue.length}마리`, t: 1.6 };
+  const elites = game.spawnQueue.filter(s => s.elite).length;
+  banner = { text: `웨이브 ${game.wave}`, sub: w.boss ? '보스 등장!' : `적 ${game.spawnQueue.length}마리${elites ? ' · 정예 있음' : ''}`, t: 1.6 };
+  streakNext = 100;
 }
 
-let restartRect = { x: W / 2 - 110, y: 430, w: 220, h: 56 };
 function restart() {
   game = new Game();
-  fx.length = 0; texts.length = 0; settlePanel = null; banner = null;
+  fx.length = 0; texts.length = 0; settlePanel = null;
+  banner = { text: '새 판 시작', sub: '이번엔 어떤 빌드로?', t: 2 };
 }
 
 // ---------- 이펙트 ----------
-function pop(x, y, text, color, size = 16, life = 1) {
-  texts.push({ x, y, text, color, size, life, max: life, vy: -40 });
+function pop(x, y, text, color, size = 16, life = 1, extra = {}) {
+  texts.push({ x, y, text, color, size, life, max: life, vy: -40, ...extra });
+}
+function sparks(x, y, n, color, speedMax = 120, size = 3, life = 0.45) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = 30 + Math.random() * speedMax;
+    fx.push({ kind: 'spark', x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life, max: life, color, size });
+  }
 }
 
 function handleEvents() {
   let hitTexts = 0;
   for (const ev of game.events) {
     switch (ev.type) {
-      case 'hit':
-        if (ev.quiet && Math.random() > 0.08) break;
-        if (texts.length < 80 && (ev.crit || ev.dmg >= 60 || hitTexts < 6)) {
+      case 'hit': {
+        const big = ev.dmg >= 150;
+        if (ev.crit) play('crit'); else if (!ev.quiet) play('hit');
+        if (ev.quiet && !big && Math.random() > 0.06) break;
+        if (texts.length < 90 && (ev.crit || big || hitTexts < 6)) {
           hitTexts++;
-          pop(ev.x + (Math.random() - 0.5) * 10, ev.y, Math.round(ev.dmg).toString(),
-            ev.crit ? '#ffdf3d' : '#ffffff', ev.crit ? 18 : Math.min(12 + ev.dmg / 25, 20), 0.6);
+          const dx = (Math.random() - 0.5) * 14;
+          if (ev.crit) pop(ev.x + dx, ev.y - 4, `${Math.round(ev.dmg)}!`, '#ffe23d', big ? 26 : 21, 0.8, { popScale: 1 });
+          else if (big) pop(ev.x + dx, ev.y - 4, Math.round(ev.dmg).toString(), '#ff9a3d', 22, 0.75, { popScale: 0.6 });
+          else pop(ev.x + dx, ev.y, Math.round(ev.dmg).toString(), ev.resist ? '#a8b0c0' : '#ffffff', Math.min(12 + ev.dmg / 20, 18), 0.55);
         }
         break;
+      }
       case 'death':
         killPulse = 1;
-        for (let i = 0; i < (ev.boss ? 40 : 4); i++) {
-          const a = Math.random() * Math.PI * 2, s = 40 + Math.random() * 90;
-          fx.push({ kind: 'spark', x: ev.x, y: ev.y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.4, max: 0.4, color: ev.color, size: ev.boss ? 5 : 2.5 });
+        play(ev.boss ? 'bossDie' : 'death');
+        fx.push({ kind: 'corpse', x: ev.x, y: ev.y, r: ev.size, life: 0.5, max: 0.5, color: ev.color });
+        sparks(ev.x, ev.y, ev.boss ? 50 : ev.elite ? 20 : 4, ev.color, ev.boss ? 220 : 100, ev.boss ? 6 : 2.5);
+        if (ev.boss) { shake = 22; hitStop = 0.25; banner = { text: '보스 처치!', sub: `+${ECONOMY.bossBonus} 골드 · 유물 획득`, t: 2.2 }; }
+        else if (ev.elite) { shake = Math.max(shake, 9); hitStop = Math.max(hitStop, 0.08); }
+        if (game.phase === 'battle' && game.waveKills >= streakNext) {
+          pop((W + FIELD.baseX) / 2, 150, `${streakNext}마리 처치!`, '#ffcf4d', 30, 1.2, { popScale: 1 });
+          streakNext += 100;
         }
-        if (ev.boss) { shake = 14; banner = { text: '보스 처치!', sub: `+${ECONOMY.bossBonus} 골드`, t: 2 }; }
+        break;
+      case 'relic':
+        play('relic');
+        pop(ev.x, ev.y - 30, ev.kept ? `유물: ${RELICS[ev.key].name}` : '보관함 가득 → +2골드', RELICS[ev.key].color, 18, 1.8, { popScale: 0.8 });
+        fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: 60, life: 0.7, max: 0.7, color: RELICS[ev.key].color, fill: false });
         break;
       case 'blast':
-        if (ev.chain && fx.length > 260) break;
+        if (ev.chain && fx.length > 280) break;
+        if (ev.boom || ev.big) play('boom'); else if (ev.chain) play('chain');
         fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: ev.r, life: ev.big ? 0.5 : 0.3, max: ev.big ? 0.5 : 0.3, color: ev.color, fill: true, thin: ev.chain });
-        if (ev.big) shake = Math.max(shake, 7);
-        else if (!ev.enemy) shake = Math.max(shake, 1.5);
+        if (ev.big) { shake = Math.max(shake, 10); hitStop = Math.max(hitStop, 0.05); sparks(ev.x, ev.y, 14, ev.color, 180, 3.5); }
+        else if (ev.enemy) shake = Math.max(shake, 6);
+        else if (!ev.chain) shake = Math.max(shake, 2.5);
         break;
       case 'lightning':
-        fx.push({ kind: 'bolt', pts: ev.pts.map(p => ({ ...p })), life: 0.18, max: 0.18, color: ev.small ? '#bfe8ff' : '#8fd8ff' });
+        play('zap');
+        fx.push({ kind: 'bolt', pts: ev.pts.map(p => ({ ...p })), life: 0.2, max: 0.2, color: ev.color || (ev.small ? '#bfe8ff' : '#8fd8ff') });
         break;
       case 'cone':
-        fx.push({ kind: 'cone', x: ev.x, y: ev.y, ang: ev.ang, r: ev.r, life: 0.2, max: 0.2 });
+        play('fire');
+        fx.push({ kind: 'cone', x: ev.x, y: ev.y, ang: ev.ang, r: ev.r, life: 0.22, max: 0.22, color: '#ff8a2a' });
         break;
+      case 'breath': {
+        play('fire');
+        const ang = Math.atan2(ev.to.y - ev.from.y, ev.to.x - ev.from.x);
+        fx.push({ kind: 'cone', x: ev.from.x, y: ev.from.y, ang, r: Math.hypot(ev.to.x - ev.from.x, ev.to.y - ev.from.y) + ev.r * 0.5, life: 0.5, max: 0.5, color: '#9cf2ff' });
+        shake = Math.max(shake, 7);
+        break;
+      }
       case 'slash':
-        fx.push({ kind: 'slash', x: ev.x, y: ev.y, life: 0.15, max: 0.15 });
+        play('slash');
+        fx.push({ kind: 'slash', x: ev.x, y: ev.y, r: 13, life: 0.15, max: 0.15 });
         break;
+      case 'cleave':
+        play('slash');
+        fx.push({ kind: 'arc', x: ev.x, y: ev.y, r: ev.r, life: 0.2, max: 0.2, color: '#ffd9a0' });
+        break;
+      case 'spin':
+        play('spin');
+        fx.push({ kind: 'spin', x: ev.x, y: ev.y, r: ev.r, life: 0.28, max: 0.28 });
+        break;
+      case 'shoot': play('shoot'); break;
+      case 'cannon': play('cannon'); shake = Math.max(shake, 1.5); break;
       case 'heal':
+        play('heal');
         fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: ev.r || 26, life: 0.4, max: 0.4, color: '#7dff9a', fill: false });
+        break;
+      case 'taunt':
+        play('taunt');
+        fx.push({ kind: 'taunt', x: ev.x, y: ev.y, r: ev.r, life: 0.55, max: 0.55 });
+        pop(ev.x, ev.y - 40, '도발!', '#ffb36b', 15, 0.8);
         break;
       case 'eshot':
         fx.push({ kind: 'line', from: ev.from, to: ev.to, life: 0.12, max: 0.12, color: '#d0c8b0' });
         break;
       case 'baseHit':
+        play('baseHit');
         wallFlash = 0.3;
-        shake = Math.max(shake, ev.dmg >= 10 ? 10 : 2);
-        pop(FIELD.baseX + 14, ev.y, `-${ev.dmg}`, '#ff5050', 16, 0.8);
+        shake = Math.max(shake, ev.dmg >= 10 ? 14 : 3);
+        pop(FIELD.baseX + 14, ev.y, `-${ev.dmg}`, '#ff5050', ev.dmg >= 10 ? 24 : 16, 0.8);
         break;
       case 'skill':
-        pop(ev.x, ev.y - 34, ev.name, '#9ff0ff', 15, 0.9);
+        play('skill');
+        pop(ev.x, ev.y - 36, ev.name, '#9ff0ff', 17, 1, { popScale: 0.6 });
         break;
       case 'fighterDeath':
-        for (let i = 0; i < 10; i++) {
-          const a = Math.random() * Math.PI * 2;
-          fx.push({ kind: 'spark', x: ev.x, y: ev.y, vx: Math.cos(a) * 60, vy: Math.sin(a) * 60, life: 0.5, max: 0.5, color: '#ff6060', size: 3 });
-        }
+        play('unitDie');
+        sparks(ev.x, ev.y, 14, '#ff6060', 80, 3, 0.6);
+        pop(ev.x, ev.y - 30, '쓰러짐', '#ff8080', 14, 0.9);
         break;
       case 'boss':
+        play('boss');
         banner = { text: `${ev.name} 등장!`, sub: '보스', t: 2 };
-        shake = 8;
+        shake = 12;
         break;
+      case 'elite':
+        play('horn');
+        pop((W + FIELD.baseX) / 2, 110, `정예 ${ev.name} 등장! (처치 시 유물)`, '#ffb0ff', 20, 1.6);
+        break;
+      case 'waveStart': play(ev.boss ? 'boss' : 'horn'); break;
+      case 'buy': play('buy'); break;
+      case 'sell': play('sell'); break;
+      case 'equip': play('relic'); break;
+      case 'augment': play('merge'); break;
       case 'merge': {
+        play('merge');
         const u = game.findUnit(ev.uid);
         let pos = { x: W / 2, y: 520 };
         if (u) {
           const bi = game.bench.indexOf(u);
           if (bi >= 0) { const r = benchRect(bi); pos = { x: r.x + r.w / 2, y: r.y }; }
-          else pos = u.alive ? u : cellCenter(u.col, u.row);
+          else pos = unitPos(u);
         }
-        pop(pos.x, pos.y - 10, `${'★'.repeat(ev.star)} 합성!`, '#ffe066', 20, 1.4);
+        pop(pos.x, pos.y - 10, `${'★'.repeat(ev.star)} 합성!`, '#ffe066', 22, 1.4, { popScale: 1 });
         fx.push({ kind: 'ring', x: pos.x, y: pos.y + 20, r: 50, life: 0.6, max: 0.6, color: '#ffe066', fill: false });
         break;
       }
       case 'settle':
         settlePanel = { ...ev.settle, t: 0 };
         break;
-      case 'win':
-        banner = null;
-        break;
+      case 'win': play('win'); banner = null; break;
+      case 'lose': play('lose'); banner = null; shake = 20; break;
     }
   }
   game.events.length = 0;
@@ -1152,38 +1693,38 @@ function updateFx(dt) {
   for (let i = fx.length - 1; i >= 0; i--) if (fx[i].life <= 0) fx.splice(i, 1);
   for (const t of texts) { t.life -= dt; t.y += t.vy * dt; t.vy *= 0.94; }
   for (let i = texts.length - 1; i >= 0; i--) if (texts[i].life <= 0) texts.splice(i, 1);
-  shake = Math.max(0, shake - dt * 30);
+  shake = Math.max(0, shake - dt * 40);
   wallFlash = Math.max(0, wallFlash - dt);
   killPulse = Math.max(0, killPulse - dt * 4);
   if (banner) { banner.t -= dt; if (banner.t <= 0) banner = null; }
   if (settlePanel) settlePanel.t += dt;
+  if (pinned) { pinned.t -= dt; if (pinned.t <= 0) pinned = null; }
 }
 
 // ---------- 그리기 도우미 ----------
-function rr(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
-}
+const FONT = '"Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif';
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
 function text(str, x, y, { size = 14, color = '#eee', align = 'left', weight = 400, base = 'alphabetic' } = {}) {
-  ctx.font = `${weight} ${size}px "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif`;
+  ctx.font = `${weight} ${size}px ${FONT}`;
   ctx.fillStyle = color;
   ctx.textAlign = align;
   ctx.textBaseline = base;
   ctx.fillText(str, x, y);
 }
 function outlined(str, x, y, opts) {
-  ctx.font = `${opts.weight || 700} ${opts.size || 14}px "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif`;
+  ctx.font = `${opts.weight || 700} ${opts.size || 14}px ${FONT}`;
   ctx.textAlign = opts.align || 'center';
   ctx.textBaseline = 'middle';
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+  ctx.lineWidth = opts.line || 3;
+  ctx.strokeStyle = 'rgba(0,0,0,0.8)';
   ctx.strokeText(str, x, y);
   ctx.fillStyle = opts.color || '#fff';
   ctx.fillText(str, x, y);
 }
-const costColor = c => ['#9aa0a6', '#5cb85c', '#4a90e2'][c - 1];
+const COST_COLOR = ['#8c949e', '#3fb950', '#3d8bfd'];
+const ROLE_NAME = { tank: '탱커', melee: '근접 딜러', ranged: '원거리', support: '지원' };
 
-function drawUnitToken(key, star, x, y, { alpha = 1, hp = null, mana = null, small = false } = {}) {
+function drawUnitToken(key, star, x, y, { alpha = 1, hp = null, mana = null, small = false, items = null, shield = 0 } = {}) {
   const def = UNITS[key];
   const r = (def.role === 'tank' ? 21 : 18) * (small ? 0.9 : 1) * (1 + (star - 1) * 0.12);
   const faction = TRAITS[def.traits[0]].color;
@@ -1196,6 +1737,7 @@ function drawUnitToken(key, star, x, y, { alpha = 1, hp = null, mana = null, sma
   ctx.lineWidth = 3.5;
   ctx.strokeStyle = job;
   ctx.stroke();
+  if (shield > 0) { ctx.lineWidth = 2; ctx.strokeStyle = '#cfe8ff'; ctx.beginPath(); ctx.arc(x, y, r + 4, 0, Math.PI * 2); ctx.stroke(); }
   outlined(def.short, x, y + 1, { size: 17 });
   if (star > 1) outlined('★'.repeat(star), x, y - r - 8, { size: 12, color: star === 3 ? '#ff9de2' : '#ffe066' });
   if (hp !== null) {
@@ -1207,7 +1749,32 @@ function drawUnitToken(key, star, x, y, { alpha = 1, hp = null, mana = null, sma
     ctx.fillStyle = '#123'; ctx.fillRect(x - 18, y + r + 9, 36, 3);
     ctx.fillStyle = '#5cf'; ctx.fillRect(x - 18, y + r + 9, 36 * Math.min(1, mana / 100), 3);
   }
+  if (items && items.length) {
+    const sz = 9, total = items.length * (sz + 2) - 2;
+    items.forEach((k, i) => {
+      const ix = x - total / 2 + i * (sz + 2), iy = y - r - (star > 1 ? 24 : 14);
+      ctx.fillStyle = RELICS[k].color; ctx.fillRect(ix, iy, sz, sz);
+      ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.strokeRect(ix, iy, sz, sz);
+    });
+  }
   ctx.globalAlpha = 1;
+}
+
+function drawRelicIcon(key, x, y, s, alpha = 1) {
+  const d = RELICS[key];
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#1a1c22'; rr(x, y, s, s, 8); ctx.fill();
+  ctx.fillStyle = d.color; rr(x + 5, y + 5, s - 10, s - 10, 6); ctx.fill();
+  outlined(d.short, x + s / 2, y + s / 2 + 1, { size: s * 0.38 });
+  ctx.globalAlpha = 1;
+}
+
+function btn(r, label, primary, size = 16, disabled = false, active = false) {
+  const hovered = inRect(mouse, r) && !disabled;
+  ctx.fillStyle = disabled ? '#2a2d33' : primary ? (hovered ? '#e8a33a' : '#d18f2a') : active ? '#3b4f6b' : hovered ? '#3a3f4a' : '#2d313a';
+  rr(r.x, r.y, r.w, r.h, 8); ctx.fill();
+  ctx.strokeStyle = primary && !disabled ? '#ffcf70' : active ? '#6f9ad8' : '#4a505c'; ctx.lineWidth = 1.5; ctx.stroke();
+  text(label, r.x + r.w / 2, r.y + r.h / 2 + size / 3, { size, align: 'center', weight: 700, color: disabled ? '#666' : '#fff' });
 }
 
 // ---------- 그리기 ----------
@@ -1215,12 +1782,10 @@ function draw() {
   ctx.save();
   if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
 
-  // 배경
   const grd = ctx.createLinearGradient(0, FIELD.top, 0, FIELD.bottom);
   grd.addColorStop(0, '#2f4a2c'); grd.addColorStop(1, '#25401f');
-  ctx.fillStyle = '#16181d'; ctx.fillRect(-20, -20, W + 40, H + 40);
+  ctx.fillStyle = '#16181d'; ctx.fillRect(-30, -30, W + 60, H + 60);
   ctx.fillStyle = grd; ctx.fillRect(FIELD.baseX, FIELD.top, W - FIELD.baseX, FIELD.bottom - FIELD.top);
-  // 풀 무늬
   ctx.fillStyle = 'rgba(255,255,255,0.03)';
   for (let i = 0; i < 60; i++) {
     const gx = FIELD.baseX + ((i * 137) % (W - FIELD.baseX)), gy = FIELD.top + ((i * 89) % (FIELD.bottom - FIELD.top));
@@ -1229,32 +1794,36 @@ function draw() {
 
   drawGrid();
   drawWall();
+  drawFxUnder();
   drawEnemies();
   drawFighters();
   drawProjectiles();
   drawFx();
+  drawFieldOverlay();
   ctx.restore();
 
   drawTopBar();
   drawSynergies();
+  drawStats();
   drawBottom();
   drawDragged();
   drawTexts();
   drawBanner();
   drawSettle();
+  drawAugment();
   drawTooltip();
   drawEnd();
 }
 
 function drawGrid() {
-  const prep = game.phase === 'prep' || drag;
+  const prep = game.phase === 'prep' || (drag && drag.uid);
   for (let c = 0; c < FIELD.cols; c++) {
     for (let r = 0; r < FIELD.rows; r++) {
       const x = FIELD.gridX + c * FIELD.cell, y = FIELD.gridY + r * FIELD.cell;
       ctx.strokeStyle = prep ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.04)';
       ctx.lineWidth = 1;
       ctx.strokeRect(x + 3, y + 3, FIELD.cell - 6, FIELD.cell - 6);
-      if (drag && prep) {
+      if (drag && drag.uid && prep) {
         const cell = gridCellAt(drag);
         if (cell && cell.col === c && cell.row === r) {
           ctx.fillStyle = 'rgba(255,230,120,0.18)';
@@ -1264,14 +1833,12 @@ function drawGrid() {
     }
   }
   if (game.phase === 'prep') {
-    text('배치 구역', FIELD.gridX + 4, FIELD.gridY - 8, { size: 12, color: 'rgba(255,255,255,0.4)' });
-    // 적 진입 방향 화살표
+    text('배치 구역  (앞줄 = 오른쪽: 탱커·근접 / 뒷줄 = 왼쪽: 원거리)', FIELD.gridX + 4, FIELD.gridY - 8, { size: 12, color: 'rgba(255,255,255,0.45)' });
     ctx.fillStyle = 'rgba(255,80,80,0.25)';
     for (let i = 0; i < 4; i++) {
-      const y = FIELD.top + 70 + i * 120;
+      const y = FIELD.top + 110 + i * 110;
       ctx.beginPath(); ctx.moveTo(W - 30, y - 16); ctx.lineTo(W - 70, y); ctx.lineTo(W - 30, y + 16); ctx.fill();
     }
-    text('적 진입', W - 20, FIELD.top + 22, { size: 12, color: 'rgba(255,140,140,0.6)', align: 'right' });
   }
 }
 
@@ -1288,17 +1855,13 @@ function drawWall() {
 
 function drawFighters() {
   for (const u of game.board) {
+    if (drag && drag.uid === u.uid) continue;
     if (game.phase === 'battle' && u.alive !== undefined) {
-      if (!u.alive) {
-        drawUnitToken(u.key, u.star, u.x, u.y, { alpha: 0.25 });
-        continue;
-      }
-      if (drag && drag.uid === u.uid) continue;
-      drawUnitToken(u.key, u.star, u.x, u.y, { hp: u.hp / u.maxHp, mana: UNITS[u.key].skill ? u.mana : null });
+      if (!u.alive) { drawUnitToken(u.key, u.star, u.x, u.y, { alpha: 0.25 }); continue; }
+      drawUnitToken(u.key, u.star, u.x, u.y, { hp: u.hp / u.maxHp, mana: UNITS[u.key].skill ? u.mana : null, items: u.items, shield: u.shield });
     } else {
-      if (drag && drag.uid === u.uid) continue;
       const c = cellCenter(u.col, u.row);
-      drawUnitToken(u.key, u.star, c.x, c.y);
+      drawUnitToken(u.key, u.star, c.x, c.y, { items: u.items });
     }
   }
 }
@@ -1307,13 +1870,21 @@ function drawEnemies() {
   let boss = null;
   for (const e of game.enemies) {
     if (!e.alive) continue;
-    const d = e.def, s = d.size;
-    ctx.fillStyle = e.stun > 0 ? '#fff6a0' : d.color;
+    const d = e.def, s = e.size;
+    const flash = e.flash > 0;
+    ctx.fillStyle = flash ? '#ffffff' : e.stun > 0 ? '#fff6a0' : d.color;
+    if (e.elite) {
+      ctx.save(); ctx.strokeStyle = '#ff7dff'; ctx.lineWidth = 2.5; ctx.globalAlpha = 0.6 + 0.4 * Math.sin(game.time * 8);
+      ctx.beginPath(); ctx.arc(e.x, e.y, s + 5, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+    }
     if (d.flying) {
-      const flap = Math.sin(game.time * 20 + e.wobble) * 4;
+      const flap = Math.sin(game.time * 20 + e.wobble) * (s * 0.7);
       ctx.beginPath(); ctx.moveTo(e.x - s, e.y); ctx.lineTo(e.x + s, e.y - s - flap); ctx.lineTo(e.x + s * 0.6, e.y); ctx.lineTo(e.x + s, e.y + s + flap); ctx.fill();
     } else if (e.kind === 'skarcher') {
       ctx.fillRect(e.x - s, e.y - s, s * 2, s * 2);
+    } else if (e.kind === 'shieldskel') {
+      ctx.beginPath(); ctx.arc(e.x, e.y, s, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = flash ? '#fff' : '#6c7a96'; ctx.fillRect(e.x - s - 3, e.y - s * 0.9, 5, s * 1.8);
     } else {
       ctx.beginPath(); ctx.arc(e.x, e.y, s, 0, Math.PI * 2); ctx.fill();
       if (!d.boss) {
@@ -1327,12 +1898,12 @@ function drawEnemies() {
       ctx.lineWidth = 3; ctx.strokeStyle = '#200'; ctx.stroke();
       outlined(d.name, e.x, e.y - s - 12, { size: 13, color: '#ffb0b0' });
     } else if (e.hp < e.maxHp && s >= 8) {
-      ctx.fillStyle = '#400'; ctx.fillRect(e.x - s, e.y - s - 6, s * 2, 3);
-      ctx.fillStyle = '#e44'; ctx.fillRect(e.x - s, e.y - s - 6, s * 2 * (e.hp / e.maxHp), 3);
+      ctx.fillStyle = '#400'; ctx.fillRect(e.x - s, e.y - s - 7, s * 2, 3);
+      ctx.fillStyle = e.elite ? '#e5e' : '#e44'; ctx.fillRect(e.x - s, e.y - s - 7, s * 2 * (e.hp / e.maxHp), 3);
     }
   }
   if (boss) {
-    const bw = 420, bx = W / 2 - bw / 2 + 90, by = 70;
+    const bw = 420, bx = W / 2 - bw / 2 + 90, by = 72;
     ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(bx - 2, by - 2, bw + 4, 18);
     ctx.fillStyle = '#a22'; ctx.fillRect(bx, by, bw * Math.max(0, boss.hp / boss.maxHp), 14);
     outlined(`${boss.def.name}  ${Math.ceil(boss.hp)} / ${Math.ceil(boss.maxHp)}`, bx + bw / 2, by + 7, { size: 12 });
@@ -1353,6 +1924,22 @@ function drawProjectiles() {
   }
 }
 
+function drawFxUnder() {
+  for (const f of fx) {
+    if (f.kind !== 'corpse' && f.kind !== 'taunt') continue;
+    const k = f.life / f.max;
+    if (f.kind === 'corpse') {
+      ctx.globalAlpha = k * 0.6; ctx.fillStyle = f.color;
+      ctx.beginPath(); ctx.ellipse(f.x, f.y + f.r * 0.5, f.r * (1.6 - k * 0.6), f.r * 0.45, 0, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.globalAlpha = k * 0.7; ctx.strokeStyle = '#ffb36b'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(f.x, f.y, f.r * (1 - k * 0.6), 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = k * 0.1; ctx.fillStyle = '#ffb36b'; ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
 function drawFx() {
   for (const f of fx) {
     const k = f.life / f.max;
@@ -1364,7 +1951,7 @@ function drawFx() {
       ctx.globalAlpha = k * 0.9;
       ctx.strokeStyle = f.color; ctx.lineWidth = f.thin ? 1.5 : 3;
       ctx.beginPath(); ctx.arc(f.x, f.y, r, 0, Math.PI * 2); ctx.stroke();
-      if (f.fill) { ctx.globalAlpha = k * (f.thin ? 0.12 : 0.25); ctx.fillStyle = f.color; ctx.fill(); }
+      if (f.fill) { ctx.globalAlpha = k * (f.thin ? 0.12 : 0.3); ctx.fillStyle = f.color; ctx.fill(); }
     } else if (f.kind === 'bolt') {
       ctx.globalAlpha = k; ctx.strokeStyle = f.color; ctx.lineWidth = 2.5;
       ctx.beginPath();
@@ -1376,11 +1963,19 @@ function drawFx() {
       });
       ctx.stroke();
     } else if (f.kind === 'cone') {
-      ctx.globalAlpha = k * 0.45; ctx.fillStyle = '#ff8a2a';
+      ctx.globalAlpha = k * 0.5; ctx.fillStyle = f.color;
       ctx.beginPath(); ctx.moveTo(f.x, f.y); ctx.arc(f.x, f.y, f.r, f.ang - 0.6, f.ang + 0.6); ctx.closePath(); ctx.fill();
     } else if (f.kind === 'slash') {
-      ctx.globalAlpha = k; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(f.x, f.y, 12, -1, 0.6); ctx.stroke();
+      ctx.globalAlpha = k; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(f.x, f.y, f.r, -1, 0.6); ctx.stroke();
+    } else if (f.kind === 'arc') {
+      ctx.globalAlpha = k; ctx.strokeStyle = f.color; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(f.x, f.y, f.r * (1.2 - k * 0.4), -1.3 + (1 - k), 1.3 + (1 - k)); ctx.stroke();
+    } else if (f.kind === 'spin') {
+      const rot = (1 - k) * Math.PI * 2;
+      ctx.globalAlpha = k * 0.9; ctx.strokeStyle = '#ffcf8a'; ctx.lineWidth = 4;
+      for (let i = 0; i < 2; i++) { ctx.beginPath(); ctx.arc(f.x, f.y, f.r, rot + i * Math.PI, rot + i * Math.PI + 1.6); ctx.stroke(); }
+      ctx.globalAlpha = k * 0.15; ctx.fillStyle = '#ffcf8a'; ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill();
     } else if (f.kind === 'line') {
       ctx.globalAlpha = k; ctx.strokeStyle = f.color; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.moveTo(f.from.x, f.from.y); ctx.lineTo(f.to.x, f.to.y); ctx.stroke();
@@ -1389,76 +1984,163 @@ function drawFx() {
   ctx.globalAlpha = 1;
 }
 
-function drawTopBar() {
-  ctx.fillStyle = '#1d2027'; ctx.fillRect(0, 0, W, 58);
-  text(`웨이브 ${Math.min(game.wave, WAVES.length)} / ${WAVES.length}`, 16, 36, { size: 20, weight: 700 });
-  // 성벽 체력
-  const hx = 190, hw = 200;
-  text('성벽', hx, 36, { size: 15, color: '#bbb' });
-  ctx.fillStyle = '#400'; rr(hx + 40, 20, hw, 20, 5); ctx.fill();
-  ctx.fillStyle = game.hp > 50 ? '#4caf50' : game.hp > 25 ? '#f0b030' : '#e04040';
-  rr(hx + 40, 20, hw * (game.hp / ECONOMY.baseHp), 20, 5); ctx.fill();
-  outlined(`${Math.ceil(game.hp)} / ${ECONOMY.baseHp}`, hx + 40 + hw / 2, 30, { size: 13 });
-  // 골드
-  const interest = Math.min(Math.floor(game.gold / ECONOMY.interestPer), ECONOMY.interestMax);
-  ctx.fillStyle = '#ffd34d'; ctx.beginPath(); ctx.arc(468, 30, 11, 0, Math.PI * 2); ctx.fill();
-  text(`${game.gold}`, 486, 37, { size: 20, weight: 700, color: '#ffd34d' });
-  text(`이자 +${interest}`, 532, 36, { size: 13, color: '#c9b46a' });
-  text(`출전 ${game.board.length} / ${game.pop}`, 620, 36, { size: 16, color: game.board.length < game.pop ? '#9fe0a0' : '#ddd', weight: 600 });
-
-  if (game.phase === 'battle') {
-    const s = 1 + killPulse * 0.25;
-    ctx.save(); ctx.translate(860, 30); ctx.scale(s, s);
-    outlined(`처치 ${game.waveKills}`, 0, 0, { size: 24, color: '#ffeb99' });
-    ctx.restore();
-  } else if (game.phase === 'prep') {
-    const pv = game.wavePreview();
-    text(`다음: ${pv.map(p => `${p.name} ${p.count}`).join(', ')}`, 760, 36, { size: 14, color: '#ffb3b3' });
-  }
-
-  btn(UI.pauseBtn, paused ? '계속' : '일시정지', false, 13);
-  btn(UI.speedBtn, `속도 x${speed}`, false, 14);
+function enemyTags(key) {
+  const d = ENEMIES[key], tags = [];
+  if (d.flying) tags.push('비행');
+  if (d.aoeResist) tags.push('광역 저항');
+  if (d.ranged) tags.push('원거리');
+  if (d.speed >= 90) tags.push('빠름');
+  if (d.summon) tags.push('소환');
+  return tags;
 }
 
-function btn(r, label, primary, size = 16, disabled = false) {
-  const hovered = inRect(mouse, r) && !disabled;
-  ctx.fillStyle = disabled ? '#2a2d33' : primary ? (hovered ? '#e8a33a' : '#d18f2a') : hovered ? '#3a3f4a' : '#2d313a';
-  rr(r.x, r.y, r.w, r.h, 8); ctx.fill();
-  ctx.strokeStyle = primary && !disabled ? '#ffcf70' : '#4a505c'; ctx.lineWidth = 1.5; ctx.stroke();
-  text(label, r.x + r.w / 2, r.y + r.h / 2 + size / 3, { size, align: 'center', weight: 700, color: disabled ? '#666' : '#fff' });
+function drawFieldOverlay() {
+  if (game.phase === 'battle') {
+    const s = 1 + killPulse * 0.25;
+    const ky = game.enemies.some(e => e.def.boss) ? 112 : 96;
+    ctx.save(); ctx.translate((W + FIELD.baseX) / 2, ky); ctx.scale(s, s);
+    outlined(`처치 ${game.waveKills}`, 0, 0, { size: 24, color: '#ffeb99' });
+    ctx.restore();
+    const left = game.spawnQueue.length + game.enemies.length;
+    outlined(`남은 적 ${left}`, (W + FIELD.baseX) / 2, ky + 24, { size: 13, color: '#ddd' });
+  } else if (game.phase === 'prep') {
+    const pv = game.wavePreview();
+    const w = WAVES[game.wave - 1];
+    const bx = 840, by = 76, bw = showStats ? 214 : 420;
+    const lines = pv.map(p => ({ p, tags: enemyTags(p.key) }));
+    const h = 34 + lines.length * 20;
+    ctx.fillStyle = 'rgba(10,12,16,0.75)'; rr(bx, by, bw, h, 8); ctx.fill();
+    ctx.strokeStyle = w.boss ? '#e05050' : '#5a3a3a'; ctx.lineWidth = 1.5; ctx.stroke();
+    text(`다음 웨이브 ${game.wave}${w.boss ? ' · 보스!' : ''}`, bx + 10, by + 21, { size: 14, weight: 700, color: w.boss ? '#ff8080' : '#ffb3b3' });
+    lines.forEach(({ p, tags }, i) => {
+      const y = by + 42 + i * 20;
+      text(`${p.name} ${p.count}`, bx + 10, y, { size: 13, color: p.elite ? '#ffb0ff' : ENEMIES[p.key].boss ? '#ff8080' : '#ddd', weight: p.elite ? 700 : 400 });
+      if (tags.length) text(tags.join(' · '), bx + bw - 10, y, { size: 11.5, align: 'right', color: '#f0b070' });
+    });
+  }
+}
+
+function drawTopBar() {
+  ctx.fillStyle = '#1d2027'; ctx.fillRect(0, 0, W, 58);
+  text(`웨이브 ${Math.min(game.wave, WAVES.length)} / ${WAVES.length}`, 14, 36, { size: 19, weight: 700 });
+  const hx = 180, hw = 170;
+  text('성벽', hx, 36, { size: 14, color: '#bbb' });
+  const ratio = game.hp / game.baseMaxHp;
+  ctx.fillStyle = '#400'; rr(hx + 36, 20, hw, 20, 5); ctx.fill();
+  ctx.fillStyle = ratio > 0.5 ? '#4caf50' : ratio > 0.25 ? '#f0b030' : '#e04040';
+  rr(hx + 36, 20, hw * Math.max(0, ratio), 20, 5); ctx.fill();
+  outlined(`${Math.ceil(game.hp)} / ${game.baseMaxHp}`, hx + 36 + hw / 2, 30, { size: 13 });
+  ctx.fillStyle = '#ffd34d'; ctx.beginPath(); ctx.arc(408, 30, 11, 0, Math.PI * 2); ctx.fill();
+  text(`${game.gold}`, 425, 37, { size: 20, weight: 700, color: '#ffd34d' });
+  const inter = game.interest(), max = game.interestMax();
+  text(`이자 +${inter}/${max}`, 470, 30, { size: 13, color: inter >= max ? '#ffe28a' : '#c9b46a', weight: inter >= max ? 700 : 400 });
+  const toNext = inter < max ? `${(inter + 1) * ECONOMY.interestPer - game.gold}골드 더 모으면 +1` : '최대!';
+  text(toNext, 470, 46, { size: 10.5, color: '#8a826a' });
+  text(`출전 ${game.board.length}/${game.pop}`, 590, 36, { size: 15, color: game.board.length < game.pop ? '#9fe0a0' : '#ddd', weight: 600 });
+
+  // 증강 칩
+  augChipRects = [];
+  text('증강', 690, 36, { size: 12, color: '#888' });
+  ECONOMY.augmentWaves.forEach((wv, i) => {
+    const r = { x: 724 + i * 28, y: 17, w: 24, h: 26 };
+    const a = game.augments[i];
+    ctx.fillStyle = a ? '#5b3d8a' : '#2a2d33'; rr(r.x, r.y, r.w, r.h, 5); ctx.fill();
+    ctx.strokeStyle = a ? '#b98cff' : '#3a3e46'; ctx.lineWidth = 1; ctx.stroke();
+    if (a) outlined(augName(a)[0], r.x + r.w / 2, r.y + r.h / 2 + 1, { size: 12 });
+    else text(`${wv}`, r.x + r.w / 2, r.y + 18, { size: 10, align: 'center', color: '#555' });
+    augChipRects.push({ ...r, a, wv });
+  });
+
+  btn(UI.statsBtn, '통계', false, 13, false, showStats);
+  btn(UI.muteBtn, isMuted() ? '소리 X' : '소리', false, 13, false, !isMuted());
+  btn(UI.pauseBtn, paused ? '계속' : '일시정지', false, 13, false, paused);
+  btn(UI.speedBtn, `속도 x${speed}`, false, 13, false, speed > 1);
+  btn(UI.skipBtn, '건너뛰기 N', false, 12);
 }
 
 function drawSynergies() {
   ctx.fillStyle = '#1a1c22'; ctx.fillRect(0, 58, FIELD.baseX - 16, FIELD.bottom - 58);
-  text('시너지', 14, 84, { size: 15, weight: 700, color: '#ccc' });
+  text('시너지', 14, 82, { size: 15, weight: 700, color: '#ccc' });
+  text('마우스를 올리면 상세', 172, 82, { size: 10, align: 'right', color: '#666' });
   const { counts, levels } = game.traitLevels();
   const order = Object.keys(TRAITS).sort((a, b) => (levels[b] - levels[a]) || (counts[b] - counts[a]));
-  let y = 98;
+  let y = 92;
   synergyRects = [];
   for (const t of order) {
     const def = TRAITS[t], c = counts[t], lv = levels[t];
     const next = def.counts.find(n => n > c) ?? def.counts.at(-1);
     const active = lv > 0;
-    const h = active ? 58 : 40;
-    ctx.fillStyle = active ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.02)';
-    rr(8, y, 158, h - 4, 6); ctx.fill();
+    const h = active ? 60 : 45;
+    const hovered = inRect(mouse, { x: 8, y, w: 164, h: h - 4 });
+    ctx.fillStyle = hovered ? 'rgba(255,255,255,0.12)' : active ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.02)';
+    rr(8, y, 164, h - 4, 6); ctx.fill();
     if (active) { ctx.fillStyle = def.color; ctx.fillRect(8, y, 4, h - 4); }
     ctx.fillStyle = c > 0 ? def.color : '#444';
-    ctx.beginPath(); ctx.arc(26, y + 17, 8, 0, Math.PI * 2); ctx.fill();
-    text(def.name, 40, y + 22, { size: 14, weight: 700, color: active ? '#fff' : c > 0 ? '#ccc' : '#666' });
-    text(`${c} / ${next}`, 158, y + 22, { size: 13, align: 'right', color: active ? '#ffe28a' : '#888' });
-    text(def.counts.join(' > '), 40, y + 36 - (active ? 0 : 0), { size: 10.5, color: '#777' });
-    if (active) text(def.desc[lv - 1], 16, y + 50, { size: 10.5, color: '#bfe3a5' });
-    synergyRects.push({ x: 8, y, w: 158, h: h - 4, t });
+    ctx.beginPath(); ctx.arc(26, y + 16, 8, 0, Math.PI * 2); ctx.fill();
+    text(def.name, 40, y + 21, { size: 14, weight: 700, color: active ? '#fff' : c > 0 ? '#ccc' : '#666' });
+    text(def.role, 40 + ctx.measureText(def.name).width + 6, y + 21, { size: 10.5, color: active ? '#9fc3ff' : '#666' });
+    text(`${c} / ${next}`, 164, y + 21, { size: 13, align: 'right', color: active ? '#ffe28a' : '#888' });
+    // 단계 칸
+    def.counts.forEach((n, i) => {
+      const on = c >= n;
+      ctx.fillStyle = on ? def.color : '#333';
+      rr(40 + i * 28, y + 27, 24, 11, 3); ctx.fill();
+      text(`${n}`, 52 + i * 28, y + 36.5, { size: 9.5, align: 'center', color: on ? '#111' : '#888', weight: 700 });
+    });
+    if (active) {
+      ctx.save(); ctx.beginPath(); ctx.rect(12, y + 40, 158, 16); ctx.clip();
+      text(def.desc[lv - 1], 16, y + 51, { size: 10, color: '#bfe3a5' });
+      ctx.restore();
+    }
+    synergyRects.push({ x: 8, y, w: 164, h: h - 4, t });
     y += h;
   }
 }
-let synergyRects = [];
+
+function drawStats() {
+  if (!showStats || game.over) return;
+  const S = UI.stats;
+  const key = ['dmg', 'taken', 'heal'][statTab];
+  const color = ['#ff9a5a', '#7aa8ff', '#7dff9a'][statTab];
+  const units = game.board.slice().sort((a, b) => (b.stats?.[key] || 0) - (a.stats?.[key] || 0));
+  const rowH = 30;
+  const h = 64 + Math.max(1, units.length) * rowH;
+  ctx.fillStyle = 'rgba(14,16,20,0.86)'; rr(S.x, S.y, S.w, h, 8); ctx.fill();
+  ctx.strokeStyle = '#3a3f4a'; ctx.lineWidth = 1; ctx.stroke();
+  ['딜량', '받은 피해', '힐량'].forEach((l, i) => {
+    const r = statTabRect(i);
+    ctx.fillStyle = statTab === i ? '#3b4f6b' : inRect(mouse, r) ? '#2f3540' : '#23272f';
+    rr(r.x, r.y, r.w, r.h, 5); ctx.fill();
+    text(l, r.x + r.w / 2, r.y + 17, { size: 12, align: 'center', weight: statTab === i ? 700 : 400, color: statTab === i ? '#fff' : '#aaa' });
+  });
+  text(game.phase === 'battle' ? '이번 웨이브' : '지난 웨이브', S.x + 10, S.y + 50, { size: 11, color: '#777' });
+  const top = Math.max(1, ...units.map(u => u.stats?.[key] || 0));
+  const total = units.reduce((s, u) => s + (u.stats?.[key] || 0), 0);
+  text(`합계 ${fmt(total)}`, S.x + S.w - 10, S.y + 50, { size: 11, align: 'right', color: '#aaa' });
+  if (!units.length) text('출전 유닛 없음', S.x + 10, S.y + 80, { size: 12, color: '#666' });
+  units.forEach((u, i) => {
+    const y = S.y + 58 + i * rowH;
+    const v = u.stats?.[key] || 0;
+    drawUnitMini(u, S.x + 18, y + 14);
+    text(`${UNITS[u.key].name}${u.star > 1 ? ' ' + '★'.repeat(u.star) : ''}`, S.x + 34, y + 11, { size: 11, color: '#ddd' });
+    ctx.fillStyle = '#262a32'; ctx.fillRect(S.x + 34, y + 16, S.w - 90, 8);
+    ctx.fillStyle = color; ctx.fillRect(S.x + 34, y + 16, (S.w - 90) * (v / top), 8);
+    text(fmt(v), S.x + S.w - 10, y + 24, { size: 11.5, align: 'right', color: '#eee', weight: 700 });
+  });
+}
+const fmt = v => v >= 10000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}`;
+function drawUnitMini(u, x, y) {
+  const def = UNITS[u.key];
+  ctx.fillStyle = TRAITS[def.traits[0]].color;
+  ctx.beginPath(); ctx.arc(x, y, 10, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = TRAITS[def.traits[1]].color; ctx.lineWidth = 2; ctx.stroke();
+  outlined(def.short, x, y + 1, { size: 11, line: 2 });
+  if (u.alive === false) { ctx.strokeStyle = '#f55'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x - 7, y - 7); ctx.lineTo(x + 7, y + 7); ctx.stroke(); }
+}
 
 function drawBottom() {
   ctx.fillStyle = '#1d2027'; ctx.fillRect(0, FIELD.bottom, W, H - FIELD.bottom);
-  // 리롤 / 전투 시작
-  btn(UI.reroll, `새로고침 (${ECONOMY.reroll}골드)`, false, 15, game.gold < ECONOMY.reroll);
+  btn(UI.reroll, `새로고침 (${game.rerollCost()}골드)`, false, 15, game.gold < game.rerollCost());
   text('단축키 D', UI.reroll.x + UI.reroll.w / 2, UI.reroll.y + 58, { size: 10.5, align: 'center', color: '#888' });
   if (game.phase === 'prep') btn(UI.start, '전투 시작!', true, 19, game.board.length === 0);
   else btn(UI.start, game.phase === 'battle' ? '전투 중...' : '-', false, 16, true);
@@ -1468,43 +2150,59 @@ function drawBottom() {
   text('대기석', UI.bench.x, UI.bench.y - 4, { size: 11, color: '#888' });
   for (let i = 0; i < game.bench.length; i++) {
     const r = benchRect(i);
-    ctx.fillStyle = drag && inRect(drag, r) ? '#3d4350' : '#262a32';
+    ctx.fillStyle = drag && drag.uid && inRect(drag, r) ? '#3d4350' : '#262a32';
     rr(r.x, r.y, r.w, r.h, 8); ctx.fill();
     const u = game.bench[i];
-    if (u && !(drag && drag.uid === u.uid)) drawUnitToken(u.key, u.star, r.x + r.w / 2, r.y + r.h / 2 + 2, { small: true });
+    if (u && !(drag && drag.uid === u.uid)) drawUnitToken(u.key, u.star, r.x + r.w / 2, r.y + r.h / 2 + 4, { small: true, items: u.items });
   }
-  // 대기석 아래 안내
-  const hint = game.phase === 'prep'
-    ? '유닛을 끌어서 격자에 배치  |  상점 위로 끌면 판매  |  같은 유닛 3개 = 자동 합성'
-    : '전투 중에도 구매/판매 가능  |  출전 자리가 남으면 산 유닛이 바로 투입';
-  text(hint, UI.bench.x, 664, { size: 12, color: '#8a8f99' });
-  text('적이 성벽에 닿으면 성벽 체력이 깎입니다. 10웨이브를 버티면 승리!', UI.bench.x, 688, { size: 12, color: '#6d727c' });
+
+  // 유물 보관함
+  text(`유물 ${game.relics.length}/${ECONOMY.relicSlots}`, UI.relic.x, UI.relic.y - 4, { size: 11, color: game.relics.length ? '#e0c0ff' : '#888' });
+  for (let i = 0; i < ECONOMY.relicSlots; i++) {
+    const r = relicRect(i);
+    ctx.fillStyle = '#22252c'; rr(r.x, r.y + 4, r.w, r.h - 4, 8); ctx.fill();
+    const k = game.relics[i];
+    if (k && !(drag && drag.relic === i)) drawRelicIcon(k, r.x, r.y + 4, r.w - 4 > 0 ? r.w : r.w);
+  }
+
+  const hintX = UI.relic.x + ECONOMY.relicSlots * (UI.relic.size + UI.relic.gap) + 8;
+  const hints = game.phase === 'prep'
+    ? ['유닛을 격자로 끌어 배치 · 상점 위로 끌면 판매', '같은 유닛 3개 = 자동 합성 · 유물은 유닛에 끌어 장착', '탱커는 주기적으로 도발해 적을 끌어당김']
+    : ['전투 중에도 구매/판매/유물 장착 가능', '출전 자리가 남으면 산 유닛이 바로 투입', '근접 유닛은 비행 적(박쥐)을 잘 못 때림'];
+  hints.forEach((h, i) => text(h, hintX, 676 + i * 16, { size: 11, color: i === 2 ? '#7d8390' : '#8a8f99' }));
 
   // 상점
-  const selling = drag && inRect(drag, shopArea);
+  const selling = drag && drag.uid && inRect(drag, shopArea);
   for (let i = 0; i < game.shop.length; i++) {
     const r = shopRect(i), key = game.shop[i];
     if (!key) { ctx.fillStyle = '#20232a'; rr(r.x, r.y, r.w, r.h, 8); ctx.fill(); continue; }
     const def = UNITS[key];
+    const cc = COST_COLOR[def.cost - 1];
     const afford = game.gold >= def.cost;
     const merge = game.wouldMerge(key);
-    ctx.fillStyle = inRect(mouse, r) && !drag ? '#353a45' : '#2a2e37';
-    rr(r.x, r.y, r.w, r.h, 8); ctx.fill();
-    ctx.strokeStyle = merge ? '#ffe066' : costColor(def.cost); ctx.lineWidth = merge ? 3 : 2; ctx.stroke();
-    ctx.globalAlpha = afford ? 1 : 0.4;
-    drawUnitToken(key, 1, r.x + r.w / 2, r.y + 34, { small: true });
-    text(def.name, r.x + r.w / 2, r.y + 76, { size: def.name.length > 5 ? 10.5 : 12, align: 'center', weight: 700 });
-    def.traits.forEach((t, j) => {
-      text(TRAITS[t].name, r.x + r.w / 2, r.y + 96 + j * 16, { size: 11.5, align: 'center', color: TRAITS[t].color });
-    });
-    ctx.fillStyle = '#ffd34d'; ctx.beginPath(); ctx.arc(r.x + r.w / 2 - 10, r.y + 134, 6, 0, Math.PI * 2); ctx.fill();
-    text(`${def.cost}`, r.x + r.w / 2 + 2, r.y + 139, { size: 14, weight: 700, color: '#ffd34d' });
+    ctx.globalAlpha = afford ? 1 : 0.45;
+    // 카드 바탕 + 비용 색 그라디언트
+    const g = ctx.createLinearGradient(0, r.y, 0, r.y + r.h);
+    g.addColorStop(0, cc + '55'); g.addColorStop(0.5, '#2a2e37'); g.addColorStop(1, '#2a2e37');
+    ctx.fillStyle = g; rr(r.x, r.y, r.w, r.h, 8); ctx.fill();
+    if (inRect(mouse, r) && !drag) { ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fill(); }
+    ctx.strokeStyle = cc; ctx.lineWidth = def.cost === 1 ? 3 : 4; ctx.stroke();
+    // 비용 띠
+    ctx.fillStyle = cc; rr(r.x, r.y + r.h - 22, r.w, 22, [0, 0, 8, 8]); ctx.fill();
+    text(`${def.cost} 골드`, r.x + r.w / 2, r.y + r.h - 6, { size: 13, align: 'center', weight: 800, color: def.cost === 1 ? '#111' : '#fff' });
+    drawUnitToken(key, 1, r.x + r.w / 2, r.y + 30, { small: true });
+    text(def.name, r.x + r.w / 2, r.y + 68, { size: def.name.length > 5 ? 10.5 : 12, align: 'center', weight: 700 });
+    def.traits.forEach((t, j) => text(TRAITS[t].name, r.x + r.w / 2 - 18 + j * 36, r.y + 86, { size: 11, align: 'center', color: TRAITS[t].color, weight: 700 }));
+    text(ROLE_NAME[def.role], r.x + r.w / 2, r.y + 104, { size: 10.5, align: 'center', color: '#aab' });
     ctx.globalAlpha = 1;
-    if (merge) outlined('합성!', r.x + r.w - 20, r.y + 12, { size: 11, color: '#ffe066' });
+    if (merge) {
+      ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 2; rr(r.x - 3, r.y - 3, r.w + 6, r.h + 6, 10); ctx.stroke();
+      outlined('합성!', r.x + r.w - 20, r.y + 10, { size: 12, color: '#ffe066' });
+    }
   }
-  if (drag) {
+  if (drag && drag.uid) {
     const u = game.findUnit(drag.uid);
-    ctx.fillStyle = selling ? 'rgba(220,60,60,0.55)' : 'rgba(0,0,0,0.55)';
+    ctx.fillStyle = selling ? 'rgba(220,60,60,0.6)' : 'rgba(0,0,0,0.55)';
     rr(shopArea.x, shopArea.y, shopArea.w - UI.shop.gap, shopArea.h, 8); ctx.fill();
     if (u) outlined(`여기에 놓으면 판매 +${game.sellValue(u)}골드`, shopArea.x + shopArea.w / 2, shopArea.y + shopArea.h / 2, { size: 18, color: '#ffd34d' });
   }
@@ -1512,14 +2210,33 @@ function drawBottom() {
 
 function drawDragged() {
   if (!drag) return;
+  if (drag.relic !== undefined) {
+    const k = game.relics[drag.relic];
+    if (k) {
+      drawRelicIcon(k, drag.x - 24, drag.y - 24, 48, 0.9);
+      const hit = unitAt(drag);
+      if (hit) {
+        const pos = hit.from === 'bench' ? null : unitPos(hit.u);
+        if (pos) { ctx.strokeStyle = RELICS[k].color; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(pos.x, pos.y, 30, 0, Math.PI * 2); ctx.stroke(); }
+      }
+    }
+    return;
+  }
   const u = game.findUnit(drag.uid);
-  if (u) drawUnitToken(u.key, u.star, drag.x, drag.y, { alpha: 0.9 });
+  if (u) drawUnitToken(u.key, u.star, drag.x, drag.y, { alpha: 0.9, items: u.items });
 }
 
 function drawTexts() {
   for (const t of texts) {
+    const age = t.max - t.life;
+    let s = 1;
+    if (t.popScale) s = 1 + t.popScale * Math.max(0, 1 - age / 0.15);
     ctx.globalAlpha = Math.min(1, t.life / t.max * 2);
-    outlined(t.text, t.x, t.y, { size: t.size, color: t.color });
+    if (s !== 1) {
+      ctx.save(); ctx.translate(t.x, t.y); ctx.scale(s, s);
+      outlined(t.text, 0, 0, { size: t.size, color: t.color, line: 4 });
+      ctx.restore();
+    } else outlined(t.text, t.x, t.y, { size: t.size, color: t.color });
   }
   ctx.globalAlpha = 1;
 }
@@ -1540,11 +2257,12 @@ function drawSettle() {
   const s = settlePanel;
   if (s.t > 4) { settlePanel = null; return; }
   const a = Math.min(1, (4 - s.t) * 2);
-  const x = 760, y = 120, w = 340, lines = [
-    [`기본 수입`, `+${s.base}`],
-    [`이자`, `+${s.interest}`],
-    ...(s.kingdom ? [[`왕국 시너지`, `+${s.kingdom}`]] : []),
-    ...(s.boss ? [[`보스 처치`, `+${s.boss}`]] : []),
+  const x = 560, y = 150, w = 340, lines = [
+    ['기본 수입', `+${s.base}`],
+    ['이자', `+${s.interest}`],
+    ...(s.kingdom ? [['왕국 시너지', `+${s.kingdom}`]] : []),
+    ...(s.boss ? [['보스 처치', `+${s.boss}`]] : []),
+    ...(s.plunder ? [['약탈', `+${s.plunder}`]] : []),
   ];
   const h = 120 + lines.length * 22 + (s.popUp ? 24 : 0) + (s.heal ? 22 : 0);
   ctx.globalAlpha = a;
@@ -1566,53 +2284,137 @@ function drawSettle() {
   ctx.globalAlpha = 1;
 }
 
-function drawTooltip() {
-  if (drag) return;
-  let lines = null;
+function drawAugment() {
+  if (game.phase !== 'augment' || !game.augOffer) return;
+  ctx.fillStyle = 'rgba(0,0,0,0.72)'; ctx.fillRect(0, 0, W, H);
+  outlined('증강 선택', W / 2, 160, { size: 40, color: '#d9b8ff' });
+  outlined('이번 판 동안 팀 전체에 적용되는 규칙입니다. 하나를 고르세요 (키보드 1·2·3)', W / 2, 200, { size: 16, color: '#ccc' });
+  game.augOffer.forEach((a, i) => {
+    const r = augRect(i);
+    const hov = inRect(mouse, r);
+    const g = ctx.createLinearGradient(0, r.y, 0, r.y + r.h);
+    g.addColorStop(0, hov ? '#5b3d8a' : '#3d2a5e'); g.addColorStop(1, '#1c1828');
+    ctx.fillStyle = g; rr(r.x, r.y, r.w, r.h, 14); ctx.fill();
+    ctx.strokeStyle = hov ? '#e2c6ff' : '#8f6cc4'; ctx.lineWidth = hov ? 4 : 2; ctx.stroke();
+    outlined(`${i + 1}`, r.x + 24, r.y + 26, { size: 18, color: '#b9a0dd' });
+    outlined(augName(a), r.x + r.w / 2, r.y + 70, { size: 26, color: '#fff' });
+    wrap(augDesc(a), r.w - 40).forEach((l, j) => text(l, r.x + r.w / 2, r.y + 120 + j * 22, { size: 16, align: 'center', color: '#e6dcf5' }));
+  });
+  if (game.augments.length) {
+    outlined(`보유 증강: ${game.augments.map(augName).join(', ')}`, W / 2, 500, { size: 14, color: '#aaa' });
+  }
+}
+
+function wrap(str, maxW, size = 16) {
+  ctx.font = `400 ${size}px ${FONT}`;
+  const words = str.split(' '), lines = [];
+  let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+function tooltipLines(p) {
   for (let i = 0; i < game.shop.length; i++) {
-    if (game.shop[i] && inRect(mouse, shopRect(i))) lines = unitLines(game.shop[i], 1);
+    if (game.shop[i] && inRect(p, shopRect(i))) return unitLines(game.shop[i], 1);
   }
-  const hit = !lines && mouse.y > FIELD.top ? unitAt(mouse) : null;
-  if (hit) lines = [...unitLines(hit.u.key, hit.u.star), `판매가 ${game.sellValue(hit.u)}골드`];
+  for (let i = 0; i < game.relics.length; i++) {
+    if (inRect(p, relicRect(i))) { const d = RELICS[game.relics[i]]; return [d.name, d.desc, '유닛에 끌어다 놓아 장착 (유닛당 3개)']; }
+  }
+  for (const c of augChipRects) {
+    if (inRect(p, c)) return c.a ? [augName(c.a), augDesc(c.a)] : [`증강 (${c.wv}웨이브 후 선택)`];
+  }
   for (const r of synergyRects) {
-    if (inRect(mouse, r)) {
-      const def = TRAITS[r.t];
-      lines = [`${def.name} (${def.kind === 'faction' ? '진영' : '직업'})`, ...def.counts.map((c, i) => `${c}명: ${def.desc[i]}`),
-        '유닛: ' + Object.values(UNITS).filter(u => u.traits.includes(r.t)).map(u => u.name).join(', ')];
-    }
+    if (inRect(p, r)) return synergyLines(r.t);
   }
+  const hit = unitAt(p);
+  if (hit) {
+    const u = hit.u;
+    return [...unitLines(u.key, u.star),
+      ...(u.items.length ? [`유물: ${u.items.map(k => RELICS[k].name).join(', ')}`] : []),
+      `판매가 ${game.sellValue(u)}골드`];
+  }
+  return null;
+}
+
+function synergyLines(t) {
+  const def = TRAITS[t];
+  const { counts, levels } = game.traitLevels();
+  const onBoard = new Set(game.board.map(u => u.key));
+  const owned = new Set(game.bench.filter(Boolean).map(u => u.key));
+  const lines = [
+    { s: `${def.name} (${def.kind === 'faction' ? '진영' : '직업'} · ${def.role})  ${counts[t]}명`, c: '#ffe28a', b: true },
+    ...def.counts.map((c, i) => ({ s: `${c}명: ${def.desc[i]}`, c: levels[t] > i ? '#bfe3a5' : '#999' })),
+    { s: '─ 유닛 ─', c: '#777' },
+  ];
+  const members = Object.entries(UNITS).filter(([, u]) => u.traits.includes(t)).sort((a, b) => a[1].cost - b[1].cost);
+  for (const [k, u] of members) {
+    if (onBoard.has(k)) lines.push({ s: `✔ ${u.name} (${u.cost}골드)  ← 출전 중`, c: '#7dff9a', b: true });
+    else if (owned.has(k)) lines.push({ s: `· ${u.name} (${u.cost}골드)  대기석에 있음`, c: '#ffd38a' });
+    else lines.push({ s: `· ${u.name} (${u.cost}골드)`, c: '#888' });
+  }
+  if (game.augments.some(a => a.key === 'emblem' && a.trait === t)) lines.push({ s: '+1 문장 증강', c: '#d9b8ff' });
+  lines.push({ s: '같은 유닛 여러 개는 1명으로 셉니다', c: '#666' });
+  return lines;
+}
+
+function drawTooltip() {
+  if (drag || game.phase === 'augment' || game.over) return;
+  const p = pinned || mouse;
+  let lines = tooltipLines(p);
   if (!lines) return;
-  ctx.font = '13px "Pretendard", "Noto Sans KR", sans-serif';
-  const w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 24;
+  lines = lines.map(l => typeof l === 'string' ? { s: l } : l);
+  ctx.font = `700 13px ${FONT}`;
+  const w = Math.max(...lines.map(l => ctx.measureText(l.s).width)) + 26;
   const h = lines.length * 19 + 14;
-  let x = mouse.x + 16, y = mouse.y - h - 10;
+  let x = p.x + 16, y = p.y - h - 10;
   if (x + w > W) x = W - w - 6;
-  if (y < 4) y = mouse.y + 20;
-  ctx.fillStyle = 'rgba(12,14,18,0.95)'; rr(x, y, w, h, 8); ctx.fill();
+  if (y < 4) y = Math.min(p.y + 20, H - h - 4);
+  ctx.fillStyle = 'rgba(12,14,18,0.96)'; rr(x, y, w, h, 8); ctx.fill();
   ctx.strokeStyle = '#555'; ctx.lineWidth = 1; ctx.stroke();
-  lines.forEach((l, i) => text(l, x + 12, y + 22 + i * 19, { size: 13, color: i === 0 ? '#ffe28a' : '#ddd', weight: i === 0 ? 700 : 400 }));
+  lines.forEach((l, i) => text(l.s, x + 12, y + 22 + i * 19, {
+    size: 13, color: l.c || (i === 0 ? '#ffe28a' : '#ddd'), weight: l.b || i === 0 ? 700 : 400,
+  }));
 }
 
 function unitLines(key, star) {
   const d = UNITS[key], m = ECONOMY.starMult[star - 1];
-  const kinds = { melee: '근접 공격', arrow: d.pierce ? `화살 (관통 ${d.pierce})` : '화살', chain: `연쇄 번개 (${d.chains}회 튕김)`, cone: '전방 부채꼴 화염', shell: '포탄 폭발', bolt: '마력탄 폭발', heal: d.healRadius ? '범위 회복 + 공속 오라' : '아군 회복' };
+  const kinds = {
+    melee: '근접 공격 (단일)', cleave: '근접 베기 (대상 주변 범위)', spin: '회전 베기 (자기 주변 광역, 비행도 타격)',
+    arrow: d.pierce ? `화살 (관통 ${d.pierce})` : '화살', chain: `연쇄 번개 (${d.chains}회 튕김)`, cone: '전방 부채꼴 화염',
+    shell: '포탄 폭발', bolt: '마력탄 폭발', heal: d.healRadius ? '범위 회복 + 공속 오라' : '아군 회복',
+  };
   return [
-    `${d.name} ${'★'.repeat(star)}  (${d.cost}골드)`,
-    `${d.traits.map(t => TRAITS[t].name).join(' · ')}`,
+    `${d.name} ${'★'.repeat(star)}  (${d.cost}골드 · ${ROLE_NAME[d.role]})`,
+    { s: d.traits.map(t => TRAITS[t].name).join(' · '), c: TRAITS[d.traits[0]].color },
     `체력 ${Math.round(d.hp * m)}  ${d.attack === 'heal' ? '회복' : '공격'} ${Math.round(d.atk * m)}  사거리 ${d.range}`,
     kinds[d.attack],
+    ...(d.role === 'tank' ? ['도발: 6초마다 주변 적을 끌어당김'] : []),
+    ...(d.role === 'tank' || d.role === 'melee' ? [{ s: d.attack === 'spin' ? '' : '비행 적은 지나갈 때만 타격', c: '#999' }].filter(l => l.s) : []),
     ...(d.skill ? [`스킬: ${d.skill.name} (마나 100)`] : []),
   ];
 }
 
 function drawEnd() {
-  if (game.phase !== 'win' && game.phase !== 'lose') return;
-  ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0, 0, W, H);
+  if (!game.over) return;
+  ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(0, 0, W, H);
   const win = game.phase === 'win';
-  outlined(win ? '승리! 왕국을 지켜냈다' : '성벽이 무너졌다', W / 2, 270, { size: 46, color: win ? '#ffe066' : '#ff7070' });
-  outlined(`${win ? WAVES.length : game.wave} 웨이브  ·  총 처치 ${game.kills}마리`, W / 2, 340, { size: 22, color: '#ddd' });
+  outlined(win ? '승리! 왕국을 지켜냈다' : '성벽이 무너졌다', W / 2, 200, { size: 46, color: win ? '#ffe066' : '#ff7070' });
+  outlined(`${win ? WAVES.length : game.wave} / ${WAVES.length} 웨이브  ·  총 처치 ${game.kills}마리`, W / 2, 262, { size: 22, color: '#ddd' });
   const syn = Object.entries(game.traitLevels().levels).filter(([, l]) => l > 0).map(([t, l]) => `${TRAITS[t].name} ${TRAITS[t].counts[l - 1]}`);
-  outlined(syn.length ? `최종 시너지: ${syn.join(', ')}` : '활성 시너지 없음', W / 2, 380, { size: 16, color: '#aaa' });
+  outlined(syn.length ? `최종 시너지: ${syn.join(', ')}` : '활성 시너지 없음', W / 2, 310, { size: 17, color: '#bbb' });
+  outlined(game.augments.length ? `증강: ${game.augments.map(augName).join(', ')}` : '증강 없음', W / 2, 342, { size: 17, color: '#d9b8ff' });
+  const mvp = game.board.slice().sort((a, b) => (b.stats?.dmg || 0) - (a.stats?.dmg || 0))[0];
+  if (mvp) {
+    const items = mvp.items.length ? ` · 유물 ${mvp.items.map(k => RELICS[k].name).join(', ')}` : '';
+    outlined(`마지막 웨이브 MVP: ${UNITS[mvp.key].name} ${'★'.repeat(mvp.star)} (딜 ${fmt(mvp.stats.dmg)})${items}`, W / 2, 380, { size: 16, color: '#ffcf8a' });
+  }
+  const units = game.board.map(u => `${UNITS[u.key].short}${u.star}`).join(' ');
+  outlined(`최종 출전: ${units || '-'}`, W / 2, 412, { size: 14, color: '#888' });
+  outlined(win ? '다른 빌드로도 이길 수 있을까?' : '다른 시너지 조합으로 다시 도전!', W / 2, 470, { size: 18, color: '#ddd' });
   btn(restartRect, '한 판 더!', true, 22);
 }
 
@@ -1623,14 +2425,17 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   if (!paused) {
-    acc += dt * speed;
-    let steps = 0;
-    while (acc >= 1 / 60 && steps < 10) {
-      game.update(1 / 60);
-      acc -= 1 / 60;
-      steps++;
+    if (hitStop > 0) hitStop -= dt;
+    else {
+      acc += dt * speed;
+      let steps = 0;
+      while (acc >= 1 / 60 && steps < 12) {
+        game.update(1 / 60);
+        acc -= 1 / 60;
+        steps++;
+      }
+      if (steps >= 12) acc = 0;
     }
-    if (steps >= 10) acc = 0;
     handleEvents();
     updateFx(dt);
   }
@@ -1643,6 +2448,8 @@ requestAnimationFrame(frame);
 window.__game = () => game;
 window.__setGame = g => { game = g; };
 window.__texts = () => texts;
+
+})();
 </script>
 </body>
 </html>
