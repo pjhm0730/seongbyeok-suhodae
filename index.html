@@ -395,27 +395,49 @@ const RELICS = {
 };
 
 // ===== sound.js =====
-// 효과음: 파일 없이 Web Audio로 합성한다. 나중에 실제 효과음 파일로 바꾸면 된다.
-let ac = null, master = null, noiseBuf = null;
+// 효과음 + 배경음악: 파일 없이 Web Audio로 합성한다. 나중에 실제 소리 파일로 바꾸면 된다.
+// v4.2: 잔향(리버브), 여러 소리 겹치기, 매번 조금씩 다른 음 높이, 화면 위치에 따른 좌우 소리, 배경음악
+let ac = null, master = null, sfxBus = null, musicBus = null, reverb = null, noiseBuf = null;
 let muted = false;
+let pan = 0;
 const lastPlay = {};
+const rand = (a, b) => a + Math.random() * (b - a);
 
 function initAudio() {
   if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
   try {
     ac = new (window.AudioContext || window.webkitAudioContext)();
-    master = ac.createGain();
-    master.gain.value = 0.35;
     const comp = ac.createDynamicsCompressor();
+    comp.threshold.value = -16; comp.ratio.value = 4;
+    master = ac.createGain(); master.gain.value = 0.5;
     master.connect(comp); comp.connect(ac.destination);
-    noiseBuf = ac.createBuffer(1, ac.sampleRate * 0.5, ac.sampleRate);
+    sfxBus = ac.createGain(); sfxBus.gain.value = 0.8; sfxBus.connect(master);
+    musicBus = ac.createGain(); musicBus.gain.value = 0.22; musicBus.connect(master);
+    // 잔향: 짧게 감쇠하는 잡음으로 만든 공간감 (돌로 된 성 안 느낌)
+    reverb = ac.createConvolver();
+    const len = ac.sampleRate * 1.6, ir = ac.createBuffer(2, len, ac.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = ir.getChannelData(c);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+    }
+    reverb.buffer = ir;
+    const wet = ac.createGain(); wet.gain.value = 0.28;
+    reverb.connect(wet); wet.connect(master);
+    noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
     const d = noiseBuf.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    startMusic();
   } catch (e) { ac = null; }
 }
 
-function toggleMute() { muted = !muted; return muted; }
+function toggleMute() {
+  muted = !muted;
+  if (master) master.gain.setTargetAtTime(muted ? 0 : 0.5, ac.currentTime, 0.05);
+  return muted;
+}
 function isMuted() { return muted; }
+// 다음 소리의 좌우 위치 (화면 x좌표, 없으면 가운데)
+function setPan(x) { pan = x == null ? 0 : Math.max(-0.7, Math.min(0.7, (x / 1280) * 1.4 - 0.7)); }
 
 // 같은 소리가 너무 자주 겹치지 않게 (물량이 많아서 필수)
 function gate(name, gap) {
@@ -425,66 +447,158 @@ function gate(name, gap) {
   return true;
 }
 
-function tone({ freq = 440, to = null, dur = 0.1, type = 'square', vol = 0.3, delay = 0 }) {
+// 출력 연결: 좌우 위치 + 잔향 보내기
+function out(node, { rev = 0.3, bus = sfxBus, p = pan } = {}) {
+  let n = node;
+  if (p && ac.createStereoPanner) { const sp = ac.createStereoPanner(); sp.pan.value = p; n.connect(sp); n = sp; }
+  n.connect(bus);
+  if (rev > 0) { const s = ac.createGain(); s.gain.value = rev; n.connect(s); s.connect(reverb); }
+}
+
+function tone({ freq = 440, to = null, dur = 0.1, type = 'square', vol = 0.3, delay = 0, attack = 0.005, rev = 0.3, filter = null, detune = 0, bus, p }) {
   const t = ac.currentTime + delay;
   const o = ac.createOscillator(), g = ac.createGain();
   o.type = type;
   o.frequency.setValueAtTime(freq, t);
+  o.detune.value = detune;
   if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
-  g.gain.setValueAtTime(vol, t);
-  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  o.connect(g); g.connect(master);
-  o.start(t); o.stop(t + dur + 0.02);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  let n = o;
+  if (filter) { const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = filter; o.connect(f); n = f; }
+  n.connect(g); out(g, { rev, bus, p });
+  o.start(t); o.stop(t + dur + 0.05);
 }
 
-function noise({ dur = 0.1, vol = 0.3, freq = 1200, q = 1, type = 'lowpass', to = null, delay = 0 }) {
+function noise({ dur = 0.1, vol = 0.3, freq = 1200, q = 1, type = 'lowpass', to = null, delay = 0, attack = 0.003, rev = 0.3, bus, p }) {
   const t = ac.currentTime + delay;
   const s = ac.createBufferSource(); s.buffer = noiseBuf;
+  s.playbackRate.value = rand(0.8, 1.2);
   const f = ac.createBiquadFilter(); f.type = type; f.frequency.setValueAtTime(freq, t); f.Q.value = q;
   if (to) f.frequency.exponentialRampToValueAtTime(to, t + dur);
   const g = ac.createGain();
-  g.gain.setValueAtTime(vol, t);
-  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  s.connect(f); f.connect(g); g.connect(master);
-  s.start(t); s.stop(t + dur + 0.02);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f); f.connect(g); out(g, { rev, bus, p });
+  s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.05);
+}
+
+// 금속성 울림: 배음이 안 맞는 사인파 여러 개 (칼, 방패, 동전)
+function metal(base, { dur = 0.25, vol = 0.12, delay = 0, rev = 0.4 } = {}) {
+  [1, 2.76, 5.4, 8.93].forEach((r, i) => tone({ freq: base * r * rand(0.98, 1.02), dur: dur * (1 - i * 0.18), type: 'sine', vol: vol / (i + 1), delay, rev }));
+}
+// 바람 가르는 소리
+function whoosh({ dur = 0.12, vol = 0.18, from = 600, to = 3000, delay = 0 } = {}) {
+  noise({ dur, vol, freq: from, to, type: 'bandpass', q: 1.5, delay, attack: dur * 0.5, rev: 0.1 });
+}
+// 둔탁한 타격 (저음 + 잡음)
+function thump({ freq = 110, vol = 0.35, dur = 0.12, delay = 0 } = {}) {
+  tone({ freq, to: freq * 0.45, dur, type: 'sine', vol, delay, rev: 0.15 });
+  noise({ dur: dur * 0.6, vol: vol * 0.5, freq: 900, to: 200, delay, rev: 0.1 });
 }
 
 const SOUNDS = {
-  hit:     () => gate('hit', 0.035) && noise({ dur: 0.05, vol: 0.18, freq: 2500, type: 'bandpass', q: 2 }),
-  crit:    () => gate('crit', 0.06) && (tone({ freq: 1400, to: 900, dur: 0.08, type: 'triangle', vol: 0.22 }), noise({ dur: 0.06, vol: 0.2, freq: 4000, type: 'highpass' })),
-  death:   () => gate('death', 0.03) && tone({ freq: 300 + Math.random() * 200, to: 80, dur: 0.09, type: 'square', vol: 0.08 }),
-  boom:    () => gate('boom', 0.05) && (noise({ dur: 0.35, vol: 0.45, freq: 900, to: 80 }), tone({ freq: 120, to: 40, dur: 0.3, type: 'sine', vol: 0.45 })),
-  chain:   () => gate('chain', 0.08) && noise({ dur: 0.18, vol: 0.18, freq: 700, to: 150 }),
-  shoot:   () => gate('shoot', 0.05) && tone({ freq: 900, to: 400, dur: 0.05, type: 'triangle', vol: 0.06 }),
-  zap:     () => gate('zap', 0.07) && (tone({ freq: 1800, to: 300, dur: 0.12, type: 'sawtooth', vol: 0.08 }), noise({ dur: 0.08, vol: 0.1, freq: 5000, type: 'highpass' })),
-  fire:    () => gate('fire', 0.1) && noise({ dur: 0.2, vol: 0.15, freq: 1500, to: 400, type: 'bandpass' }),
-  slash:   () => gate('slash', 0.05) && noise({ dur: 0.07, vol: 0.16, freq: 3000, to: 900, type: 'bandpass', q: 3 }),
-  spin:    () => gate('spin', 0.1) && noise({ dur: 0.16, vol: 0.2, freq: 600, to: 3000, type: 'bandpass', q: 2 }),
-  cannon:  () => gate('cannon', 0.1) && (noise({ dur: 0.15, vol: 0.3, freq: 600, to: 100 }), tone({ freq: 90, to: 50, dur: 0.15, type: 'sine', vol: 0.3 })),
-  skill:   () => gate('skill', 0.15) && tone({ freq: 400, to: 1200, dur: 0.18, type: 'sawtooth', vol: 0.12 }),
-  taunt:   () => gate('taunt', 0.4) && (tone({ freq: 150, to: 110, dur: 0.25, type: 'sawtooth', vol: 0.12 }), tone({ freq: 225, to: 165, dur: 0.25, type: 'square', vol: 0.06 })),
-  heal:    () => gate('heal', 0.25) && tone({ freq: 660, to: 990, dur: 0.15, type: 'sine', vol: 0.08 }),
-  baseHit: () => gate('baseHit', 0.12) && (tone({ freq: 90, to: 50, dur: 0.18, type: 'square', vol: 0.25 }), noise({ dur: 0.12, vol: 0.2, freq: 400 })),
-  unitDie: () => gate('unitDie', 0.2) && tone({ freq: 400, to: 60, dur: 0.4, type: 'sawtooth', vol: 0.2 }),
-  buy:     () => tone({ freq: 880, dur: 0.06, type: 'square', vol: 0.12 }) || tone({ freq: 1320, dur: 0.08, type: 'square', vol: 0.1, delay: 0.05 }),
-  sell:    () => tone({ freq: 1320, dur: 0.05, type: 'square', vol: 0.1 }) || tone({ freq: 880, dur: 0.08, type: 'square', vol: 0.1, delay: 0.05 }),
-  merge:   () => [523, 659, 784, 1047].forEach((f, i) => tone({ freq: f, dur: 0.14, type: 'triangle', vol: 0.18, delay: i * 0.07 })),
-  skill3:  () => gate('skill3', 0.2) && (tone({ freq: 300, to: 1500, dur: 0.25, type: 'sawtooth', vol: 0.14 }), tone({ freq: 600, to: 2400, dur: 0.25, type: 'triangle', vol: 0.1, delay: 0.04 })),
-  star3:   () => { [523, 659, 784, 1047, 1319, 1568, 2093].forEach((f, i) => tone({ freq: f, dur: 0.22, type: 'triangle', vol: 0.2, delay: i * 0.06 })); noise({ dur: 0.8, vol: 0.18, freq: 6000, type: 'highpass', delay: 0.1 }); tone({ freq: 130, to: 65, dur: 0.6, type: 'sine', vol: 0.4 }); },
-  relic:   () => [784, 988, 1175, 1568].forEach((f, i) => tone({ freq: f, dur: 0.2, type: 'sine', vol: 0.2, delay: i * 0.06 })),
-  horn:    () => (tone({ freq: 220, dur: 0.5, type: 'sawtooth', vol: 0.12 }), tone({ freq: 330, dur: 0.5, type: 'sawtooth', vol: 0.08, delay: 0.05 })),
-  boss:    () => (tone({ freq: 70, to: 40, dur: 1.2, type: 'sawtooth', vol: 0.3 }), noise({ dur: 1, vol: 0.25, freq: 300, to: 60 })),
-  bossDie: () => (noise({ dur: 1.2, vol: 0.5, freq: 1200, to: 60 }), tone({ freq: 100, to: 30, dur: 1, type: 'sine', vol: 0.5 })),
-  win:     () => [523, 659, 784, 1047, 1319].forEach((f, i) => tone({ freq: f, dur: 0.3, type: 'triangle', vol: 0.2, delay: i * 0.12 })),
-  lose:    () => [392, 330, 262, 196].forEach((f, i) => tone({ freq: f, dur: 0.4, type: 'triangle', vol: 0.2, delay: i * 0.18 })),
-  click:   () => tone({ freq: 600, dur: 0.03, type: 'square', vol: 0.08 }),
-  error:   () => tone({ freq: 160, dur: 0.12, type: 'square', vol: 0.12 }),
+  hit:     () => gate('hit', 0.04) && thump({ freq: rand(150, 200), vol: 0.12, dur: 0.07 }),
+  crit:    () => gate('crit', 0.07) && (thump({ freq: 120, vol: 0.25, dur: 0.12 }), metal(rand(1100, 1300), { dur: 0.18, vol: 0.1 }), noise({ dur: 0.08, vol: 0.15, freq: 5000, type: 'highpass' })),
+  death:   () => gate('death', 0.035) && (noise({ dur: 0.12, vol: 0.12, freq: rand(1500, 2500), type: 'bandpass', q: 3, rev: 0.2 }), tone({ freq: rand(250, 400), to: 120, dur: 0.1, type: 'triangle', vol: 0.05 })),
+  boom:    () => gate('boom', 0.06) && (tone({ freq: 90, to: 30, dur: 0.6, type: 'sine', vol: 0.55, rev: 0.2 }), noise({ dur: 0.5, vol: 0.45, freq: 1800, to: 120, rev: 0.5 }), noise({ dur: 0.9, vol: 0.12, freq: 4000, to: 1500, type: 'bandpass', delay: 0.08, rev: 0.6 })),
+  chain:   () => gate('chain', 0.09) && (thump({ freq: 80, vol: 0.2, dur: 0.18 }), noise({ dur: 0.25, vol: 0.15, freq: 1200, to: 200, rev: 0.4 })),
+  shoot:   () => gate('shoot', 0.05) && (tone({ freq: rand(260, 300), to: 180, dur: 0.07, type: 'triangle', vol: 0.1, rev: 0.15 }), whoosh({ dur: 0.1, vol: 0.08, from: 2000, to: 5000 })),
+  zap:     () => gate('zap', 0.08) && (noise({ dur: 0.25, vol: 0.18, freq: 3000, to: 800, type: 'bandpass', q: 0.8, rev: 0.5 }), tone({ freq: rand(1400, 1800), to: 200, dur: 0.15, type: 'sawtooth', vol: 0.05, filter: 3000 })),
+  fire:    () => gate('fire', 0.12) && (noise({ dur: 0.45, vol: 0.2, freq: 700, to: 2500, type: 'bandpass', q: 0.7, attack: 0.1, rev: 0.4 }), noise({ dur: 0.3, vol: 0.08, freq: 6000, type: 'highpass', delay: 0.05 })),
+  slash:   () => gate('slash', 0.05) && (whoosh({ dur: 0.1, vol: 0.16 }), metal(rand(1800, 2300), { dur: 0.12, vol: 0.05, delay: 0.05, rev: 0.25 })),
+  spin:    () => gate('spin', 0.12) && (whoosh({ dur: 0.22, vol: 0.2, from: 400, to: 2500 }), whoosh({ dur: 0.18, vol: 0.12, from: 2500, to: 600, delay: 0.1 })),
+  cannon:  () => gate('cannon', 0.1) && (tone({ freq: 70, to: 35, dur: 0.35, type: 'sine', vol: 0.4, rev: 0.3 }), noise({ dur: 0.3, vol: 0.3, freq: 1500, to: 150, rev: 0.4 })),
+  skill:   () => gate('skill', 0.15) && (tone({ freq: 440, to: 880, dur: 0.3, type: 'triangle', vol: 0.1, attack: 0.03, rev: 0.6 }), tone({ freq: 660, to: 1320, dur: 0.3, type: 'sine', vol: 0.07, attack: 0.03, delay: 0.04, rev: 0.6 }), whoosh({ dur: 0.25, vol: 0.08, from: 300, to: 4000 })),
+  skill3:  () => gate('skill3', 0.2) && ([523, 784, 1047].forEach((f, i) => tone({ freq: f, dur: 0.5, type: 'triangle', vol: 0.09, attack: 0.02, delay: i * 0.05, rev: 0.7 })), whoosh({ dur: 0.35, vol: 0.12, from: 200, to: 6000 }), thump({ freq: 90, vol: 0.3, dur: 0.3 })),
+  taunt:   () => gate('taunt', 0.4) && (metal(320, { dur: 0.5, vol: 0.12, rev: 0.5 }), tone({ freq: 110, to: 90, dur: 0.35, type: 'sawtooth', vol: 0.07, filter: 600 })),
+  heal:    () => gate('heal', 0.25) && [784, 988, 1175].forEach((f, i) => tone({ freq: f, dur: 0.4, type: 'sine', vol: 0.05, attack: 0.03, delay: i * 0.05, rev: 0.7 })),
+  baseHit: () => gate('baseHit', 0.12) && (thump({ freq: 70, vol: 0.4, dur: 0.25 }), noise({ dur: 0.35, vol: 0.18, freq: 500, to: 120, rev: 0.5 }), metal(180, { dur: 0.3, vol: 0.05 })),
+  unitDie: () => gate('unitDie', 0.2) && (tone({ freq: 330, to: 110, dur: 0.5, type: 'triangle', vol: 0.14, rev: 0.6 }), noise({ dur: 0.3, vol: 0.1, freq: 800, to: 200 })),
+  buy:     () => { metal(1568, { dur: 0.25, vol: 0.1 }); metal(2093, { dur: 0.3, vol: 0.08, delay: 0.06 }); },
+  sell:    () => { metal(2093, { dur: 0.2, vol: 0.08 }); metal(1568, { dur: 0.25, vol: 0.08, delay: 0.06 }); noise({ dur: 0.15, vol: 0.06, freq: 6000, type: 'highpass', delay: 0.04 }); },
+  merge:   () => [523, 659, 784, 1047].forEach((f, i) => { tone({ freq: f, dur: 0.35, type: 'triangle', vol: 0.12, delay: i * 0.07, rev: 0.6 }); tone({ freq: f * 2, dur: 0.25, type: 'sine', vol: 0.04, delay: i * 0.07, rev: 0.6 }); }),
+  relic:   () => [784, 988, 1175, 1568].forEach((f, i) => metal(f, { dur: 0.5, vol: 0.08, delay: i * 0.07, rev: 0.7 })),
+  horn:    () => { [220, 277, 330].forEach((f, i) => tone({ freq: f, dur: 0.9, type: 'sawtooth', vol: 0.06, attack: 0.08, delay: i * 0.02, filter: 1400, rev: 0.7 })); thump({ freq: 60, vol: 0.25, dur: 0.4 }); },
+  boss:    () => { tone({ freq: 55, to: 40, dur: 1.6, type: 'sawtooth', vol: 0.18, attack: 0.1, filter: 500, rev: 0.6 }); tone({ freq: 82, to: 60, dur: 1.6, type: 'sawtooth', vol: 0.12, attack: 0.1, filter: 500, rev: 0.6 }); noise({ dur: 1.4, vol: 0.2, freq: 300, to: 60, attack: 0.3, rev: 0.6 }); thump({ freq: 50, vol: 0.5, dur: 0.6, delay: 0.1 }); },
+  bossDie: () => { SOUNDS.boom(); noise({ dur: 1.8, vol: 0.35, freq: 1500, to: 50, delay: 0.1, rev: 0.7 }); tone({ freq: 80, to: 25, dur: 1.5, type: 'sine', vol: 0.5, rev: 0.4 }); },
+  win:     () => [523, 659, 784, 1047, 1319].forEach((f, i) => { tone({ freq: f, dur: 0.6, type: 'triangle', vol: 0.14, delay: i * 0.13, rev: 0.7 }); tone({ freq: f / 2, dur: 0.6, type: 'sine', vol: 0.08, delay: i * 0.13, rev: 0.7 }); }),
+  lose:    () => [392, 330, 262, 196].forEach((f, i) => tone({ freq: f, dur: 0.7, type: 'triangle', vol: 0.14, delay: i * 0.22, filter: 1500, rev: 0.8 })),
+  click:   () => tone({ freq: 900, dur: 0.04, type: 'triangle', vol: 0.06, rev: 0.05, p: 0 }),
+  error:   () => { tone({ freq: 180, dur: 0.12, type: 'square', vol: 0.06, filter: 800, rev: 0.1, p: 0 }); tone({ freq: 140, dur: 0.15, type: 'square', vol: 0.06, filter: 800, delay: 0.08, rev: 0.1, p: 0 }); },
+  star3:   () => { [523, 659, 784, 1047, 1319, 1568, 2093].forEach((f, i) => { tone({ freq: f, dur: 0.5, type: 'triangle', vol: 0.12, delay: i * 0.06, rev: 0.8 }); metal(f, { dur: 0.6, vol: 0.04, delay: i * 0.06, rev: 0.8 }); }); thump({ freq: 65, vol: 0.5, dur: 0.6 }); noise({ dur: 1.2, vol: 0.12, freq: 7000, type: 'highpass', delay: 0.15, attack: 0.2, rev: 0.8 }); },
 };
 
 function play(name) {
   if (!ac || muted || ac.state !== 'running') return;
   const f = SOUNDS[name];
   if (f) f();
+}
+
+// ---------- 배경음악: 준비 중엔 잔잔한 화음, 전투 중엔 북 + 베이스가 더해진다 ----------
+let musicMode = 'prep', nextBeat = 0, beat = 0, musicTimer = null;
+function setMusic(mode) { musicMode = mode; }
+const CHORDS = [[220, 261.6, 329.6], [174.6, 220, 261.6], [196, 246.9, 293.7], [164.8, 207.7, 246.9]]; // Am F G E
+function pad(freqs, t, dur) {
+  for (const f of freqs) for (const det of [-6, 6]) {
+    const o = ac.createOscillator(), g = ac.createGain(), fl = ac.createBiquadFilter();
+    o.type = 'sawtooth'; o.frequency.value = f; o.detune.value = det;
+    fl.type = 'lowpass'; fl.frequency.value = 900;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.035, t + 0.6);
+    g.gain.linearRampToValueAtTime(0.0001, t + dur);
+    o.connect(fl); fl.connect(g); g.connect(musicBus);
+    const s = ac.createGain(); s.gain.value = 0.5; g.connect(s); s.connect(reverb);
+    o.start(t); o.stop(t + dur + 0.1);
+  }
+}
+function drum(kind, t) {
+  if (kind === 'kick') {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.15);
+    g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    o.connect(g); g.connect(musicBus); o.start(t); o.stop(t + 0.3);
+  } else {
+    const s = ac.createBufferSource(); s.buffer = noiseBuf;
+    const f = ac.createBiquadFilter(); f.type = kind === 'hat' ? 'highpass' : 'bandpass'; f.frequency.value = kind === 'hat' ? 7000 : 1800;
+    const g = ac.createGain(), v = kind === 'hat' ? 0.06 : 0.22, d = kind === 'hat' ? 0.05 : 0.18;
+    g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.001, t + d);
+    s.connect(f); f.connect(g); g.connect(musicBus);
+    const r = ac.createGain(); r.gain.value = 0.4; g.connect(r); r.connect(reverb);
+    s.start(t, Math.random() * 0.5); s.stop(t + d + 0.02);
+  }
+}
+function bass(f, t, dur) {
+  const o = ac.createOscillator(), g = ac.createGain(), fl = ac.createBiquadFilter();
+  o.type = 'triangle'; o.frequency.value = f / 2;
+  fl.type = 'lowpass'; fl.frequency.value = 500;
+  g.gain.setValueAtTime(0.18, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(fl); fl.connect(g); g.connect(musicBus); o.start(t); o.stop(t + dur + 0.05);
+}
+function startMusic() {
+  const step = 60 / 100 / 2;   // 100 BPM, 8분음표
+  nextBeat = ac.currentTime + 0.2;
+  musicTimer = setInterval(() => {
+    if (!ac || ac.state !== 'running') return;
+    while (nextBeat < ac.currentTime + 0.3) {
+      const t = nextBeat, bar = Math.floor(beat / 8), chord = CHORDS[bar % 4], b = beat % 8;
+      if (b === 0) pad(chord, t, step * 8 + 0.3);
+      if (musicMode === 'battle') {
+        if (b === 0 || b === 3 || b === 4) drum('kick', t);
+        if (b === 2 || b === 6) drum('snare', t);
+        drum('hat', t);
+        if (b % 2 === 0) bass(chord[0], t, step * 1.8);
+      } else if (musicMode === 'boss') {
+        if (b % 2 === 0) drum('kick', t);
+        if (b === 2 || b === 6) drum('snare', t);
+        drum('hat', t);
+        bass(chord[0] * (b % 2 ? 1.5 : 1), t, step * 0.9);
+      }
+      nextBeat += step; beat++;
+    }
+  }, 60);
 }
 
 // ===== sim.js =====
@@ -2018,6 +2132,7 @@ let banner = { text: '왕국의 성벽을 지켜라', sub: '상점에서 유닛 
 let settlePanel = null;
 let mouse = { x: -100, y: -100, down: false };
 let drag = null;          // { uid } 또는 { relic: slot }
+let hlTrait = null;       // 시너지를 클릭하면 그 특성을 가진 유닛을 강조
 let selected = null;      // 클릭해서 고른 아군/적 { kind: 'unit', uid } | { kind: 'enemy', e }
 let pinned = null;        // 터치: 길게 누른 위치의 툴팁 고정 { x, y, t }
 let press = null;         // { x, y, t, touch, shop }
@@ -2113,6 +2228,9 @@ canvas.addEventListener('pointerdown', e => {
   if (inRect(p, UI.statsBtn)) { showStats = !showStats; play('click'); return; }
   if (inRect(p, UI.muteBtn)) { toggleMute(); play('click'); return; }
   if (inRect(p, UI.skipBtn)) { skipWave(); return; }
+  for (const r of synergyRects) {
+    if (inRect(p, r)) { hlTrait = hlTrait === r.t ? null : r.t; play('click'); return; }
+  }
   if (showStats) {
     for (let i = 0; i < 3; i++) if (inRect(p, statTabRect(i))) { statTab = i; play('click'); return; }
   }
@@ -2162,7 +2280,7 @@ canvas.addEventListener('pointerup', e => {
     return;
   }
   if (!drag) {
-    if (pr && pr.empty && moved < 12 && p.x > FIELD.baseX && p.x < FR && p.y > FIELD.top && p.y < FIELD.bottom) selected = null;
+    if (pr && pr.empty && moved < 12 && p.x > FIELD.baseX && p.x < FR && p.y > FIELD.top && p.y < FIELD.bottom) { selected = null; hlTrait = null; }
     if (longTouch || (pr && pr.touch && moved < 12)) pinned = { x: pr.x, y: pr.y, t: 3 };
     if (pr && pr.touch) { mouse.x = -100; mouse.y = -100; }
     return;
@@ -2275,6 +2393,7 @@ function handleEvents() {
   // 연쇄 합성(1성→2성→3성)이면 중간 2성 연출은 생략하고 3성 연출만 보여준다
   const chain3 = game.events.some(e => e.type === 'merge' && e.star === 3);
   for (const ev of game.events) {
+    setPan(ev.x ?? (ev.from ? ev.from.x : null));
     switch (ev.type) {
       case 'hit': {
         const big = ev.dmg >= 150;
@@ -2703,8 +2822,21 @@ function drawSprite(spr, x, y, scale, flip = false) {
   else ctx.drawImage(spr, x - w / 2, y - h, w, h);
 }
 
-function drawUnitToken(key, star, x, y, { alpha = 1, hp = null, mana = null, small = false, items = null, shield = 0, flash = false, bob = 0, sel = false } = {}) {
+function drawUnitToken(key, star, x, y, { alpha = 1, hp = null, mana = null, small = false, items = null, shield = 0, flash = false, bob = 0, sel = false, hl = undefined } = {}) {
   const def = UNITS[key];
+  // 시너지 강조: 해당 특성 유닛은 빛나는 고리 + 살짝 점프, 나머지는 흐리게
+  const lit = hl === undefined ? hlTrait && def.traits.includes(hlTrait) : hl;
+  if (hlTrait && !lit) alpha *= 0.35;
+  if (lit) {
+    const pulse = 0.5 + 0.5 * Math.sin(uiTime * 7);
+    const fy0 = y + 15 * (small ? 0.87 : 1);
+    ctx.save(); ctx.globalAlpha = alpha * (0.35 + 0.35 * pulse);
+    const g = ctx.createRadialGradient(x, fy0 - 14, 2, x, fy0 - 14, 34);
+    g.addColorStop(0, TRAITS[hlTrait].color); g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, fy0 - 14, 34, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    bob += 2 + 2 * pulse;
+  }
   const scale = (small ? 2.6 : 3) * (1 + (star - 1) * 0.08) * (def.role === 'tank' ? 1.08 : 1);
   const faction = TRAITS[def.traits[0]].color;
   ctx.globalAlpha = alpha;
@@ -2716,6 +2848,7 @@ function drawUnitToken(key, star, x, y, { alpha = 1, hp = null, mana = null, sma
   ctx.strokeStyle = star === 3 ? RAINBOW[Math.floor(uiTime * 8) % RAINBOW.length] : star === 2 ? '#ffe066' : faction;
   ctx.beginPath(); ctx.ellipse(x, fy, 17, 6.5, 0, 0, Math.PI * 2); ctx.stroke();
   if (sel) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(x, fy, 22, 9, 0, 0, Math.PI * 2); ctx.stroke(); }
+  if (lit) { ctx.strokeStyle = TRAITS[hlTrait].color; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(x, fy, 21, 8.5, 0, 0, Math.PI * 2); ctx.stroke(); }
   drawSprite(unitSprite(key, flash), x, fy + 1 - bob, scale);
   if (shield > 0) { ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(200,230,255,0.85)'; ctx.beginPath(); ctx.ellipse(x, y - 4, 20, 25, 0, 0, Math.PI * 2); ctx.stroke(); }
   const top = fy - 14 * scale - 2;
@@ -3211,7 +3344,7 @@ function drawTopBar() {
 function drawSynergies() {
   ctx.fillStyle = '#1a1c22'; ctx.fillRect(0, 58, FIELD.baseX - 16, FIELD.bottom - 58);
   text('시너지', 14, 80, { size: 15, weight: 700, color: '#ccc' });
-  text('올리면 상세', 172, 80, { size: 10, align: 'right', color: '#666' });
+  text('클릭하면 강조', 172, 80, { size: 10, align: 'right', color: '#666' });
   const { counts, levels } = game.traitLevels();
   // 출전 중인 특성만 보여준다 (활성 → 개수 순)
   const order = Object.keys(TRAITS).filter(t => counts[t] > 0).sort((a, b) => (levels[b] - levels[a]) || (counts[b] - counts[a]));
@@ -3478,6 +3611,7 @@ function drawBottom() {
     const cc = COST_COLOR[def.cost - 1];
     const afford = game.gold >= def.cost;
     const merge = game.mergeResult(key);
+    let ownedLabel = null;
     ctx.globalAlpha = afford ? 1 : 0.45;
     // 카드 바탕 + 비용 색 그라디언트
     const g = ctx.createLinearGradient(0, r.y, 0, r.y + r.h);
@@ -3489,9 +3623,29 @@ function drawBottom() {
     ctx.fillStyle = cc; rr(r.x, r.y + r.h - 22, r.w, 22, [0, 0, 8, 8]); ctx.fill();
     text(`${def.cost} 골드`, r.x + r.w / 2, r.y + r.h - 6, { size: 13, align: 'center', weight: 800, color: def.cost === 1 ? '#111' : '#fff' });
     drawUnitToken(key, 1, r.x + r.w / 2, r.y + 30, { small: true });
+    // 보유 수: 지금 갖고 있는 같은 유닛 (전장 + 대기석)
+    const owned = game.allUnits().filter(u => u.key === key);
+    if (owned.length) {
+      const by = [3, 2, 1].map(st => [st, owned.filter(u => u.star === st).length]).filter(([, n]) => n);
+      const label = '보유 ' + by.map(([st, n]) => `${'★'.repeat(st)}×${n}`).join(' ');
+      ctx.font = `700 10px ${FONT}`;
+      const lw = ctx.measureText(label).width + 10;
+      ownedLabel = { label, lw };
+    }
     text(def.name, r.x + r.w / 2, r.y + 68, { size: def.name.length > 5 ? 10.5 : 12, align: 'center', weight: 700 });
     def.traits.forEach((t, j) => text(TRAITS[t].name, r.x + r.w / 2 - 18 + j * 36, r.y + 86, { size: 11, align: 'center', color: TRAITS[t].color, weight: 700 }));
-    text(ROLE_NAME[def.role], r.x + r.w / 2, r.y + 104, { size: 10.5, align: 'center', color: '#aab' });
+    text(ROLE_NAME[def.role], r.x + r.w / 2, r.y + 102, { size: 10.5, align: 'center', color: '#aab' });
+    if (ownedLabel) {
+      const { label, lw } = ownedLabel;
+      ctx.fillStyle = 'rgba(10,12,18,0.9)'; rr(r.x + r.w / 2 - lw / 2, r.y + 107, lw, 15, 7); ctx.fill();
+      ctx.strokeStyle = '#7fd0ff'; ctx.lineWidth = 1; ctx.stroke();
+      text(label, r.x + r.w / 2, r.y + 118, { size: 10, weight: 700, color: '#bfe8ff', align: 'center' });
+    }
+    if (hlTrait && def.traits.includes(hlTrait)) {
+      ctx.save(); ctx.shadowColor = TRAITS[hlTrait].color; ctx.shadowBlur = 14;
+      ctx.strokeStyle = TRAITS[hlTrait].color; ctx.lineWidth = 3; rr(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 9); ctx.stroke();
+      ctx.restore();
+    }
     ctx.globalAlpha = 1;
     if (merge === 3) {
       // 사면 바로 3성: 무지개 테두리 + 빛 + 흔들리는 배지
@@ -3713,6 +3867,7 @@ function synergyLines(t) {
   }
   if (game.augments.some(a => a.key === 'emblem' && a.trait === t)) lines.push({ s: '+1 문장 증강', c: '#d9b8ff' });
   lines.push({ s: '같은 유닛 여러 개는 1명으로 셉니다', c: '#666' });
+  lines.push({ s: hlTrait === t ? '클릭: 강조 끄기' : '클릭: 이 시너지 유닛 강조 (전장·대기석·상점)', c: '#9fc3ff' });
   return lines;
 }
 
@@ -3774,6 +3929,7 @@ function frame(now) {
       if (steps >= 12) acc = 0;
     }
     handleEvents();
+    setMusic(game.phase !== 'battle' ? 'prep' : game.enemies.some(e => e.def.boss) ? 'boss' : 'battle');
     updateFx(dt);
   }
   draw();
