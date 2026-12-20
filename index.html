@@ -83,8 +83,8 @@ const TRAITS = {
     desc: ['기사 받는 피해 -15%, 도발 범위 +30%', '피해 -30%, 도발 시 보호막', '피해 -45%, 도발 주기 절반'] },
   warrior: { name: '전사', kind: 'job', color: '#e0524a', counts: [2, 4, 6], role: '근접 딜',
     desc: ['전사 흡혈 15%, 공격력 +15%', '흡혈 30%, 공격력 +35%', '흡혈 45%, 공격력 +60%'] },
-  archer: { name: '궁수', kind: 'job', color: '#b8d45a', counts: [2, 4], role: '원거리 딜',
-    desc: ['궁수 공격 속도 +20%', '공속 +50%, 관통 +1'] },
+  archer: { name: '궁수', kind: 'job', color: '#b8d45a', counts: [2, 4], role: '원거리·대공',
+    desc: ['궁수 공격 속도 +20% (궁수는 시너지 없이도 비행 적에게 피해 +50%)', '공속 +50%, 관통 +1 (비행 적 피해 +50%)'] },
   mage: { name: '마법사', kind: 'job', color: '#a66be0', counts: [2, 4], role: '광역',
     desc: ['마법사 범위 +25%', '범위 +50%, 마나 획득 +30%'] },
   cleric: { name: '성직자', kind: 'job', color: '#f0d870', counts: [2, 3], role: '회복',
@@ -167,6 +167,8 @@ const UNITS = {
     hp: 420, atk: 38, as: 0.7, range: 250, ms: 65, attack: 'bolt', radius: 40 },
   drakeblade:  { name: '용인 암살자', short: '암', cost: 2, traits: ['dragon', 'assassin'], role: 'melee',
     hp: 560, atk: 60, as: 0.9, range: 34, ms: 110, attack: 'melee' },
+  frostdrake:  { name: '용인 서리술사', short: '빙', cost: 2, traits: ['dragon', 'shaman'], role: 'ranged',
+    hp: 430, atk: 34, as: 0.75, range: 250, ms: 65, attack: 'bolt', radius: 35 },
   wyvern:      { name: '와이번 기수', short: '와', cost: 3, traits: ['dragon', 'archer'], role: 'ranged',
     hp: 520, atk: 56, as: 0.9, range: 300, ms: 80, attack: 'arrow', pierce: 1 },
   drakepriest: { name: '용인 사제', short: '불', cost: 3, traits: ['dragon', 'cleric'], role: 'support',
@@ -177,6 +179,8 @@ const UNITS = {
 
 // 공중 유닛에게 근접 유닛이 주는 피해 배율
 const MELEE_VS_AIR = 0.5;
+// 궁수 특성 유닛이 비행 적에게 주는 추가 피해 (대공 담당)
+const ANTI_AIR = 0.5;
 
 // 마나: 공격 1번에 +8, 체력 100%만큼 맞으면 +50 (롤체식). 가득 차면 자동 발동.
 const MANA = { perAttack: 8, perHeal: 20, takenFull: 50 };
@@ -284,6 +288,10 @@ const SKILLS = {
   drakesage: { name: '마력 전수', type: 'active', kind: 'manaGift', mana: 80, v: { mana: [30, 40, 60] },
     desc: v => `마나가 가장 많은 아군 2명에게 마나 +${v.mana}`, scale: ['마나', 'mana', String],
     star3: { name: '용의 지혜', desc: '모든 아군에게 마나를 준다' } },
+  frostdrake: { name: '서리 폭풍', type: 'active', kind: 'frost', mana: 75, v: { dur: [2.5, 3, 4], count: [5, 7, 12], dmg: [60, 110, 240] },
+    desc: v => `대상 주변 적 ${v.count}마리에게 ${v.dmg} 피해를 주고 ${v.dur}초간 얼린다. 얼음덩이는 다른 적의 길을 막는다 (보스는 느려짐)`,
+    scale: ['얼리기', 'dur', S],
+    star3: { name: '절대 영도', desc: '범위가 1.5배가 되고, 얼어붙은 적은 받는 피해 +30%' } },
   drakeblade: { name: '처형', type: 'active', kind: 'execute', mana: 60, v: { mult: [3, 4, 6] },
     desc: v => `공격력 ${P(v.mult)} 일격, 체력 50% 이하 적에게는 2배`, scale: ['피해', 'mult', P],
     star3: { name: '연쇄 처형', desc: '처치하면 즉시 다른 적에게 재시전 (최대 3번)' } },
@@ -419,6 +427,7 @@ const RELICS = {
 //
 // 공통 함수
 //   alpha(a)                         이후 그리는 것의 투명도 (globalAlpha)
+//   blend('add' | 'normal')          'add'면 색을 더해서 빛나게 (폭발·섬광용)
 //   rect(x, y, w, h, col)            사각형 채우기
 //   rectStroke(x, y, w, h, lw, col)  사각형 테두리
 //   gradRect(x, y, w, h, vertical, stops)  선형 그라데이션 사각형, stops = [[t, col], ...]
@@ -609,12 +618,13 @@ function createGLRenderer(canvas) {
 
   let n = 0;          // 현재 쌓인 사각형 수
   let ga = 1;         // globalAlpha
+  let add = false;    // 더하기 합성(빛나는 효과): 미리 곱한 알파에서 알파를 0으로 두면 색이 더해진다
   let aa = 1;
   const view = { w: 1280, h: 720 };
   const tmp = [0, 0, 0, 0];
   function pm(col, out = tmp) {   // 미리 곱한 알파 + globalAlpha
     const c = parseColor(col), a = c[3] * ga;
-    out[0] = c[0] * a; out[1] = c[1] * a; out[2] = c[2] * a; out[3] = a;
+    out[0] = c[0] * a; out[1] = c[1] * a; out[2] = c[2] * a; out[3] = add ? 0 : a;
     return out;
   }
   // 정점 하나 쓰기
@@ -670,12 +680,13 @@ function createGLRenderer(canvas) {
       R.offset(offX, offY);
       aa = viewW / canvas.width * 1.2;
       gl.uniform1f(uAA, aa);
-      ga = 1; n = 0;
+      ga = 1; n = 0; add = false;
     },
     offset(x, y) { flush(); gl.uniform2f(uOffset, x, y); },
     end() { flush(); },
     alpha(a) { ga = a; },
     getAlpha() { return ga; },
+    blend(mode) { add = mode === 'add'; },
     rect(x, y, w, h, col) {
       const c = pm(col);
       quad(x, y, w, h, c, c, c, c);
@@ -769,6 +780,7 @@ function createCanvasRenderer(ctx) {
     end() { ctx.restore(); },
     alpha(a) { ctx.globalAlpha = a; },
     getAlpha() { return ctx.globalAlpha; },
+    blend(mode) { ctx.globalCompositeOperation = mode === 'add' ? 'lighter' : 'source-over'; },
     rect(x, y, w, h, col) { ctx.fillStyle = col; ctx.fillRect(x, y, w, h); },
     rectStroke(x, y, w, h, lw, col) { ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.strokeRect(x, y, w, h); },
     gradRect(x, y, w, h, vertical, stops) {
@@ -1444,6 +1456,7 @@ class Game {
     u.isDwarf = has('dwarf');
     u.isOrc = has('orc');
     u.assassin = has('assassin');
+    u.antiAir = has('archer') ? ANTI_AIR : 0;   // 궁수: 비행 적에게 추가 피해
     u.areaMult = has('mage') ? b.mageRadius : 1;
     u.shellMult = has('artillery') ? b.artRadius : 1;
     u.healMult = b.clericHeal;
@@ -2150,6 +2163,20 @@ class Game {
         if (s3) this.addZone({ kind: 'vines', x: t.x, y: t.y, r: r * 1.1, dps: sd(60), t: 5, src: u, slow: 0.5 });
         break;
       }
+      case 'frost': {
+        // 서리 폭풍: 대상 주변 적을 얼려서 얼음덩이(길막이)로 만든다
+        const r = 80 * area * (s3 ? 1.5 : 1);
+        const list = this.enemiesInRadius(t, r).sort((a, b) => dist2(a, t) - dist2(b, t)).slice(0, v.count);
+        for (const e of list) {
+          this.damage(e, sd(v.dmg), u, true, true);
+          if (!e.alive) continue;
+          if (e.def.boss) { e.slow = { f: 0.5, t: v.dur }; continue; }
+          e.frozen = v.dur; e.stun = Math.max(e.stun, v.dur);
+          if (s3) e.frozenAmp = 0.3;
+        }
+        this.events.push({ type: 'frost', x: t.x, y: t.y, r });
+        break;
+      }
       case 'curse': {
         const r = 130 * area;
         for (const e of this.enemiesInRadius(t, r)) {
@@ -2264,6 +2291,8 @@ class Game {
     }
     if (aoe && e.def.aoeResist) dmg *= 1 - e.def.aoeResist;
     if (src && src.melee && e.def.flying) dmg *= MELEE_VS_AIR;
+    if (src && src.antiAir && e.def.flying) dmg *= 1 + src.antiAir;
+    if (e.frozen > 0 && e.frozenAmp) dmg *= 1 + e.frozenAmp;
     if (src && src.crit && this.rng() < src.crit) { dmg *= src.critMult || 2; crit = true; }
     if (e.curse) dmg *= 1 + e.curse.amp;
     dmg *= 1 + this.bonus.shamanAmp;
@@ -2377,6 +2406,7 @@ class Game {
       if (e.curse) { e.curse.t -= dt; if (e.curse.t <= 0) e.curse = null; }
       if (e.slow) { e.slow.t -= dt; if (e.slow.t <= 0) e.slow = null; }
       if (e.affix === 'regen') e.hp = Math.min(e.maxHp, e.hp + e.maxHp * 0.03 * dt);
+      if (e.frozen > 0) { e.frozen -= dt; if (e.frozen <= 0) e.frozenAmp = 0; }
       if (e.stun > 0) { e.stun -= dt; continue; }
 
       if (def.summon) {
@@ -2456,8 +2486,14 @@ class Game {
           for (const o of list) {
             if (o === e) continue;
             const dx = e.x - o.x, dy = e.y - o.y;
-            const min = (e.size + o.size) * 0.8;
             const d2 = dx * dx + dy * dy;
+            // 얼음덩이(얼어붙은 적)는 단단한 벽: 다른 적이 통과 못 함
+            if (o.frozen > 0) {
+              const hard = e.size + o.size + 2;
+              if (d2 < hard * hard) { const d = Math.sqrt(d2) || 0.01; e.x = o.x + dx / d * hard; e.y = o.y + (d > 0.02 ? dy / d : (e.wobble > Math.PI ? 1 : -1)) * hard; }
+              continue;
+            }
+            const min = (e.size + o.size) * 0.8;
             if (d2 > 0 && d2 < min * min) {
               const d = Math.sqrt(d2), push = ((min - d) / d) * 0.25;
               if (!def.boss) { e.x += dx * push; e.y += dy * push; }
@@ -2625,6 +2661,7 @@ const fx = [];            // 이펙트
 const texts = [];         // 떠오르는 글자
 const skillTags = new Map(); // 유닛 uid → 머리 위 스킬 이름표 { name, t, max, color, star3 }
 let shake = 0;
+let screenFlash = null;   // 큰 스킬 때 전장 전체가 번쩍 { t, max, color, a }
 let hitStop = 0;
 let wallFlash = 0;
 let killPulse = 0;
@@ -2883,7 +2920,7 @@ function tryStart() {
 
 function restart() {
   game = new Game();
-  fx.length = 0; texts.length = 0; skillTags.clear(); settlePanel = null;
+  fx.length = 0; texts.length = 0; skillTags.clear(); screenFlash = null; settlePanel = null;
   banner = { text: '새 판 시작', sub: '이번엔 어떤 빌드로?', t: 2 };
 }
 
@@ -2896,6 +2933,35 @@ function sparks(x, y, n, color, speedMax = 120, size = 3, life = 0.45) {
     const a = Math.random() * Math.PI * 2, s = 30 + Math.random() * speedMax;
     fx.push({ kind: 'spark', x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life, max: life, color, size });
   }
+}
+
+// 빛줄기 파편: 속도 방향으로 늘어난 선으로 그려서 '팍' 튀는 느낌
+function streaks(x, y, n, color, sMin = 160, sMax = 420, life = 0.45, width = 2.5, grav = 0) {
+  for (let i = 0; i < n && fx.length < FX_MAX + 200; i++) {
+    const a = Math.random() * Math.PI * 2, s = sMin + Math.random() * (sMax - sMin);
+    fx.push({ kind: 'streak', x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: life * (0.6 + Math.random() * 0.4), max: life, color, width, grav });
+  }
+}
+
+// 스킬 발동 연출: 히트스톱 + 화면 흔들림·번쩍임 + 빛기둥 + 이중 충격파 + 섬광 + 빛줄기 파편
+function skillBurst(x, y, color, big) {
+  hitStop = Math.max(hitStop, big ? 0.14 : 0.05);
+  shake = Math.max(shake, big ? 13 : 5);
+  screenFlash = { t: big ? 0.28 : 0.12, max: big ? 0.28 : 0.12, color, a: big ? 0.32 : 0.1 };
+  fx.push({ kind: 'pillar', x, y: y + 14, w: big ? 52 : 32, h: big ? 220 : 150, life: big ? 0.7 : 0.5, max: big ? 0.7 : 0.5, color });
+  fx.push({ kind: 'shock', x, y, r0: 8, r1: big ? 170 : 100, lw: big ? 14 : 9, life: 0.45, max: 0.45, color });
+  fx.push({ kind: 'shock', x, y, r0: 4, r1: big ? 110 : 65, lw: 5, life: 0.3, max: 0.3, color: '#ffffff' });
+  fx.push({ kind: 'flare', x, y: y - 8, r: big ? 100 : 60, life: 0.3, max: 0.3, color });
+  streaks(x, y - 6, big ? 40 : 18, color, 180, big ? 520 : 380, 0.5, big ? 3.5 : 2.5);
+  streaks(x, y - 6, big ? 14 : 6, '#ffffff', 220, 460, 0.35, 2);
+  sparks(x, y - 10, big ? 24 : 10, color, 140, 3.5, 0.7);
+}
+
+// 큰 폭발: 섬광 + 충격파 + 파편 (스킬 폭발, 보스 처치 등)
+function boomBurst(x, y, r, color) {
+  fx.push({ kind: 'flare', x, y, r: r * 0.9, life: 0.25, max: 0.25, color });
+  fx.push({ kind: 'shock', x, y, r0: r * 0.2, r1: r * 1.25, lw: 8, life: 0.35, max: 0.35, color });
+  streaks(x, y, 14, color, 150, 380, 0.4, 2.5, 300);
 }
 
 function handleEvents() {
@@ -2923,7 +2989,7 @@ function handleEvents() {
         play(ev.boss ? 'bossDie' : 'death');
         fx.push({ kind: 'corpse', x: ev.x, y: ev.y, r: ev.size, life: 0.5, max: 0.5, color: ev.color });
         sparks(ev.x, ev.y, ev.boss ? 50 : ev.elite ? 20 : 4, ev.color, ev.boss ? 220 : 100, ev.boss ? 6 : 2.5);
-        if (ev.boss) { shake = 22; hitStop = 0.25; banner = { text: '보스 처치!', sub: `+${ECONOMY.bossBonus} 골드 · 유물 획득`, t: 2.2 }; }
+        if (ev.boss) { boomBurst(ev.x, ev.y, 160, '#ffcf8a'); screenFlash = { t: 0.4, max: 0.4, color: '#ffffff', a: 0.45 }; shake = 22; hitStop = 0.25; banner = { text: '보스 처치!', sub: `+${ECONOMY.bossBonus} 골드 · 유물 획득`, t: 2.2 }; }
         else if (ev.elite) { shake = Math.max(shake, 9); hitStop = Math.max(hitStop, 0.08); }
         if (game.phase === 'battle' && game.waveKills >= streakNext) {
           pop(FCX, 150, `${streakNext}마리 처치!`, '#ffcf4d', 30, 1.2, { popScale: 1 });
@@ -2939,18 +3005,20 @@ function handleEvents() {
         if (ev.chain && fx.length > FX_MAX - 20) break;
         if (ev.boom || ev.big) play('boom'); else if (ev.chain) play('chain');
         fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: ev.r, life: ev.big ? 0.5 : 0.3, max: ev.big ? 0.5 : 0.3, color: ev.color, fill: true, thin: ev.chain });
-        if (ev.big) { shake = Math.max(shake, 10); hitStop = Math.max(hitStop, 0.05); sparks(ev.x, ev.y, 14, ev.color, 180, 3.5); }
+        if (ev.big) { shake = Math.max(shake, 10); hitStop = Math.max(hitStop, 0.05); sparks(ev.x, ev.y, 14, ev.color, 180, 3.5); boomBurst(ev.x, ev.y, ev.r, ev.color); }
+        else if (ev.boom) boomBurst(ev.x, ev.y, ev.r * 0.8, ev.color);
         else if (ev.enemy) shake = Math.max(shake, 6);
         else if (!ev.chain) shake = Math.max(shake, 2.5);
         break;
       case 'lightning':
         play('zap');
         fx.push({ kind: 'bolt', pts: ev.pts.map(p => ({ ...p })), life: 0.2, max: 0.2, color: ev.color || (ev.small ? '#bfe8ff' : '#8fd8ff') });
+        if (!ev.small && fx.length < FX_MAX) for (const p of ev.pts.slice(1)) fx.push({ kind: 'flare', x: p.x, y: p.y, r: 26, life: 0.18, max: 0.18, color: '#8fd8ff' });
         break;
       case 'cone':
         play('fire');
         fx.push({ kind: 'cone', x: ev.x, y: ev.y, ang: ev.ang, r: ev.r, life: ev.big ? 0.4 : 0.22, max: ev.big ? 0.4 : 0.22, color: ev.big ? '#ff5a1a' : '#ff8a2a', spread: ev.big ? 0.75 : 0.6 });
-        if (ev.big) shake = Math.max(shake, 6);
+        if (ev.big) { shake = Math.max(shake, 6); fx.push({ kind: 'flare', x: ev.x + Math.cos(ev.ang) * ev.r * 0.5, y: ev.y + Math.sin(ev.ang) * ev.r * 0.5, r: ev.r * 0.6, life: 0.3, max: 0.3, color: '#ff7a2a' }); }
         break;
       case 'breath': {
         play('fire');
@@ -2966,6 +3034,7 @@ function handleEvents() {
       case 'cleave':
         play('slash');
         fx.push({ kind: 'arc', x: ev.x, y: ev.y, r: ev.r, life: ev.big ? 0.3 : 0.2, max: ev.big ? 0.3 : 0.2, color: ev.big ? '#ffffff' : '#ffd9a0' });
+        if (ev.big) { fx.push({ kind: 'shock', x: ev.x, y: ev.y, r0: ev.r * 0.4, r1: ev.r * 1.4, lw: 7, life: 0.3, max: 0.3, color: '#ffe2b0' }); streaks(ev.x, ev.y, 10, '#fff3d0', 160, 360, 0.3, 2); }
         break;
       case 'spin':
         play('spin');
@@ -2997,8 +3066,16 @@ function handleEvents() {
         const col = ev.star3 ? '#ff9de2' : ev.key ? TRAITS[UNITS[ev.key].traits[1]].color : '#9ff0ff';
         if (ev.uid !== undefined) skillTags.set(ev.uid, { name: ev.name, t: 1.3, max: 1.3, color: col, star3: ev.star3 });
         else pop(ev.x, ev.y - 36, ev.name, col, 17, 1.1);
-        fx.push({ kind: 'ring', x: ev.x, y: ev.y - 4, r: ev.star3 ? 46 : 30, life: 0.45, max: 0.45, color: col, fill: true, thin: !ev.star3 });
-        sparks(ev.x, ev.y - 10, ev.star3 ? 16 : 8, col, 90, 3, 0.5);
+        skillBurst(ev.x, ev.y, col, ev.star3);
+        break;
+      }
+      case 'frost': {
+        play('zap');
+        fx.push({ kind: 'flare', x: ev.x, y: ev.y, r: ev.r * 1.1, life: 0.35, max: 0.35, color: '#9fe0ff' });
+        fx.push({ kind: 'shock', x: ev.x, y: ev.y, r0: ev.r * 0.3, r1: ev.r * 1.3, lw: 10, life: 0.5, max: 0.5, color: '#bfeaff' });
+        fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: ev.r, life: 0.6, max: 0.6, color: '#9fe0ff', fill: true });
+        streaks(ev.x, ev.y, 22, '#dff6ff', 120, 340, 0.5, 2.5);
+        shake = Math.max(shake, 6);
         break;
       }
       case 'zone': play(ev.kind === 'storm' ? 'zap' : 'fire'); break;
@@ -3098,11 +3175,13 @@ function updateFx(dt) {
   for (const f of fx) {
     f.life -= dt;
     if (f.kind === 'spark') { f.x += f.vx * dt; f.y += f.vy * dt; f.vx *= 0.92; f.vy *= 0.92; }
+    else if (f.kind === 'streak') { f.x += f.vx * dt; f.y += f.vy * dt; f.vx *= 0.88; f.vy = f.vy * 0.88 + (f.grav || 0) * dt; }
   }
   for (let i = fx.length - 1; i >= 0; i--) if (fx[i].life <= 0) fx.splice(i, 1);
   for (const t of texts) { t.life -= dt; t.y += t.vy * dt; t.vy *= 0.94; }
   for (let i = texts.length - 1; i >= 0; i--) if (texts[i].life <= 0) texts.splice(i, 1);
   shake = Math.max(0, shake - dt * 40);
+  if (screenFlash) { screenFlash.t -= dt; if (screenFlash.t <= 0) screenFlash = null; }
   for (const [uid, tg] of skillTags) { tg.t -= dt; if (tg.t <= 0) skillTags.delete(uid); }
   wallFlash = Math.max(0, wallFlash - dt);
   killPulse = Math.max(0, killPulse - dt * 4);
@@ -3698,7 +3777,13 @@ function drawActors() {
     if (sy !== 1) F.sprite(spr, e.x + ox, feet - (fly + walk) * sy, sw * 1.15, sh * sy, true);   // 내려찍을 때 납작하게
     else F.sprite(spr, e.x + ox, feet - fly - walk, sw, sh, true);
     F.alpha(1);
-    if (e.stun > 0) outlined('★', e.x, feet - sh - fly - 4, { size: 10, color: '#fff6a0', line: 2 });
+    if (e.frozen > 0) {   // 얼음덩이: 다른 적의 길을 막는다
+      const iw = sw + 6, ih = sh + 4, ix = e.x + ox - iw / 2, iy = feet - fly - ih + 2;
+      F.alpha(0.5); F.rect(ix, iy, iw, ih, '#a8e4ff');
+      F.alpha(0.9); F.rectStroke(ix, iy, iw, ih, 1.5, '#e8faff');
+      F.alpha(0.7); F.line(ix + 3, iy + ih * 0.3, ix + iw * 0.45, iy + 3, 1.5, '#ffffff');
+      F.alpha(1);
+    } else if (e.stun > 0) outlined('★', e.x, feet - sh - fly - 4, { size: 10, color: '#fff6a0', line: 2 });
     if (selected && selected.kind === 'enemy' && selected.e === e) F.ellipseStroke(e.x, feet, s * 1.6, s * 0.7, 2, '#fff');
     const top = feet - sh - fly;
     if (d.boss) {
@@ -3821,6 +3906,34 @@ function drawFx() {
       F.alpha(k); F.line(f.from.x, f.from.y, f.to.x, f.to.y, f.width || 1.5, f.color);
     }
   }
+  // 빛나는 효과는 색을 더해서 그린다 (겹칠수록 밝아짐)
+  F.blend('add');
+  for (const f of fx) {
+    const k = f.life / f.max, e = 1 - k;
+    if (f.kind === 'streak') {
+      F.alpha(Math.min(1, k * 1.4));
+      F.line(f.x, f.y, f.x - f.vx * 0.04, f.y - f.vy * 0.04, f.width * (0.5 + k * 0.5), f.color);
+    } else if (f.kind === 'shock') {
+      const ease = 1 - (1 - e) * (1 - e);   // 처음에 빠르게 퍼짐
+      const r = f.r0 + (f.r1 - f.r0) * ease;
+      F.alpha(k * 0.9); F.ellipseStroke(f.x, f.y, r, r * 0.55, Math.max(1, f.lw * k), f.color);
+      F.alpha(k * 0.25); F.glow(f.x, f.y, r, [[0, 'rgba(0,0,0,0)'], [0.7, f.color], [1, 'rgba(0,0,0,0)']], r * 0.55);
+    } else if (f.kind === 'flare') {
+      F.alpha(k * k);
+      F.glow(f.x, f.y, f.r * (0.7 + e * 0.5), [[0, '#ffffff'], [0.3, f.color], [1, 'rgba(0,0,0,0)']]);
+    } else if (f.kind === 'pillar') {
+      const w = f.w * (0.4 + 0.6 * Math.min(1, e * 4)) * (0.6 + 0.4 * k);
+      F.alpha(k * 0.8);
+      F.gradRect(f.x - w / 2, f.y - f.h, w, f.h, true, [[0, 'rgba(0,0,0,0)'], [0.6, f.color], [1, f.color]]);
+      F.alpha(k); F.gradRect(f.x - w / 6, f.y - f.h * 0.8, w / 3, f.h * 0.8, true, [[0, 'rgba(255,255,255,0)'], [1, '#ffffff']]);
+      F.alpha(k * 0.7); F.glow(f.x, f.y, w * 1.4, [[0, '#ffffff'], [0.4, f.color], [1, 'rgba(0,0,0,0)']], w * 0.5);
+    }
+  }
+  if (screenFlash) {
+    F.alpha(screenFlash.a * screenFlash.t / screenFlash.max);
+    F.rect(FIELD.baseX - 20, FIELD.top, FR - FIELD.baseX + 20, FIELD.bottom - FIELD.top, screenFlash.color);
+  }
+  F.blend('normal');
   F.alpha(1);
 }
 
@@ -4010,6 +4123,10 @@ function idleInfoLines() {
       const tags = enemyTags(p.key);
       if (tags.length) out.push({ s: tags.join(' · '), c: '#f0b070', size: 10.5, indent: 10 });
     }
+    // 대응 힌트: 비행·돌격 적이 오면 미리 경고
+    const pv = game.wavePreview(n);
+    if (pv.some(p => ENEMIES[p.key].flying)) out.push({ gap: 4 }, { s: '⚠ 비행 적: 궁수 피해 +50%, 근접은 50%', c: '#ffc04a', b: true, size: 11.5 });
+    if (pv.some(p => ENEMIES[p.key].rusher)) out.push({ gap: 4 }, { s: '⚠ 돌격 적: 앞줄로 길을 막거나 얼리세요', c: '#ffc04a', b: true, size: 11.5 });
     out.push({ gap: 6 }, { s: '유닛이나 적을 클릭하면 여기에 정보가 고정됩니다', c: '#777', size: 10.5 });
     return out;
   }
