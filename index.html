@@ -1069,6 +1069,9 @@ const isMeleeRole = def => def.role === 'tank' || def.role === 'melee';
 class Game {
   constructor(seed = Date.now() % 100000, commander = null) {
     this.rng = makeRng(seed);
+    // 플레이 기록 (판 끝에 파일로 저장해서 분석용)
+    this.history = { v: 1, seed, started: Date.now(), commander: null, waves: [], augments: [], result: null };
+    this.tally = { buys: [], sells: [], rerolls: 0, equips: [] };
     this.gold = ECONOMY.startGold;
     this.baseMaxHp = ECONOMY.baseHp;
     this.hp = ECONOMY.baseHp;
@@ -1107,6 +1110,7 @@ class Game {
   setCommander(key) {
     if (!COMMANDERS[key] || this.commander || this.wave !== 1 || this.phase !== 'prep') return false;
     this.commander = key;
+    this.history.commander = key;
     if (key === 'merchant') { this.gold += 3; this.freeRerolls = 1; }
     if (key === 'hero') {
       const hero = { uid: this.nextUid++, key: 'hero', star: 1, items: [], hero: true, stats: { dmg: 0, taken: 0, heal: 0 } };
@@ -1155,6 +1159,7 @@ class Game {
     const free = this.freeRerolls > 0;
     this.gold -= this.rerollCost();
     if (free) this.freeRerolls--;
+    this.tally.rerolls++;
     this.rollShop();
     return true;
   }
@@ -1199,6 +1204,7 @@ class Game {
       this.bench.length = ECONOMY.benchSize;
       for (let b = 0; b < this.bench.length; b++) if (this.bench[b] === undefined) this.bench[b] = null;
     }
+    this.tally.buys.push({ key, phase: this.phase });
     this.events.push({ type: 'buy', pending: battle && this.allUnits().filter(x => x.key === key && x.star === 1).length >= 3 });
     return true;
   }
@@ -1246,6 +1252,7 @@ class Game {
     const u = this.findUnit(uid);
     if (!u || u.hero) return false;
     this.gold += this.sellValue(u);
+    this.tally.sells.push({ key: u.key, star: u.star });
     for (const it of u.items) this.addRelic(it);
     this.removeUnit(uid);
     this.bonus = this.computeBonuses();
@@ -1332,6 +1339,7 @@ class Game {
     if (!key || !u || u.items.length >= ECONOMY.maxItems) return false;
     u.items.push(key);
     this.relics.splice(slot, 1);
+    this.tally.equips.push({ relic: key, unit: u.key });
     if (u.alive !== undefined) this.applyStats(u, false);
     this.events.push({ type: 'equip', uid });
     return true;
@@ -1358,6 +1366,7 @@ class Game {
     if (this.phase !== 'augment' || !this.augOffer[i]) return false;
     const a = this.augOffer[i];
     this.augments.push(a);
+    this.history.augments.push({ wave: this.wave - 1, offer: this.augOffer.map(augName), pick: augName(a) });
     if (a.key === 'banker') this.gold += 10;
     if (a.key === 'recruit') this.pop++;
     if (a.key === 'rampart') { this.baseMaxHp += 50; this.hp = this.baseMaxHp; }
@@ -1558,6 +1567,16 @@ class Game {
       u.stats = { dmg: 0, taken: 0, heal: 0 };
       this.makeFighter(u, false);
     }
+    const lv = this.bonus.levels;
+    this.curLog = {
+      wave: this.wave, goldBefore: this.gold, hp: this.hp, pop: this.pop,
+      board: this.board.map(u => ({ key: u.key, star: u.star, col: u.col, row: u.row, items: [...u.items] })),
+      bench: this.bench.filter(Boolean).map(u => `${u.key}${u.star}`),
+      relics: [...this.relics],
+      synergies: Object.fromEntries(Object.entries(lv).filter(([, l]) => l > 0)),
+      ...this.tally,
+    };
+    this.tally = { buys: [], sells: [], rerolls: 0, equips: [] };
     this.buildSpawnQueue();
     this.events.push({ type: 'waveStart', boss: !!WAVES[this.wave - 1].boss });
     return true;
@@ -1632,6 +1651,8 @@ class Game {
 
     if (this.hp <= 0) {
       this.hp = 0;
+      this.logWaveEnd(null);
+      this.history.result = { win: false, wave: this.wave, kills: this.kills, ended: Date.now() };
       this.phase = 'lose';
       this.events.push({ type: 'lose' });
       return;
@@ -2675,6 +2696,7 @@ class Game {
 
   // 테스트용: 현재 웨이브를 바로 끝냄
   devSkip() {
+    this.history.cheats = (this.history.cheats || 0) + 1;
     if (this.phase === 'prep') {
       if (this.board.length === 0) return false;
       this.startBattle();
@@ -2692,6 +2714,17 @@ class Game {
     this.enemies = [];
     this.endWave();
     return true;
+  }
+
+  logWaveEnd(settle) {
+    const c = this.curLog;
+    if (!c) return;
+    c.baseHits = this.baseHits; c.kills = this.waveKills; c.time = Math.round(this.time * 10) / 10;
+    c.hpAfter = this.hp;
+    c.income = settle ? settle.total : 0;
+    c.dmg = this.board.map(u => ({ key: u.key, dmg: Math.round(u.stats?.dmg || 0), taken: Math.round(u.stats?.taken || 0), heal: Math.round(u.stats?.heal || 0) }));
+    this.history.waves.push(c);
+    this.curLog = null;
   }
 
   endWave() {
@@ -2713,6 +2746,7 @@ class Game {
     this.hp = Math.min(this.baseMaxHp, this.hp + settle.heal);
     if (settle.popUp) this.pop++;
     this.lastSettle = settle;
+    this.logWaveEnd(settle);
     this.enemies = [];
     this.projectiles = [];
     this.zones = [];
@@ -2722,6 +2756,7 @@ class Game {
     this.events.push({ type: 'settle', settle });
     if (this.wave >= WAVES.length) {
       this.phase = 'win';
+      this.history.result = { win: true, wave: this.wave, kills: this.kills, hp: this.hp, ended: Date.now() };
       this.events.push({ type: 'win' });
       return;
     }
@@ -2822,7 +2857,9 @@ const cmdChip = { x: 8, y: 64, w: 164, h: 26 };
 const pickingCmd = () => !game.commander && !noCmd && game.wave === 1 && game.phase === 'prep' && !game.over;
 const statTabRect = i => ({ x: UI.stats.x + 8 + i * 82, y: UI.stats.y + 6, w: 78, h: 22 });
 const inRect = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
-let restartRect = { x: W / 2 - 110, y: 520, w: 220, h: 56 };
+let restartRect = { x: W / 2 - 230, y: 520, w: 220, h: 56 };
+const saveLogRect = { x: W / 2 + 10, y: 520, w: 220, h: 56 };
+let logSaved = false;
 let synergyRects = [];
 let augChipRects = [];
 
@@ -2882,6 +2919,7 @@ canvas.addEventListener('pointerdown', e => {
   pinned = null;
   if (game.over) {
     if (inRect(p, restartRect)) { play('click'); restart(); }
+    if (inRect(p, saveLogRect)) { play('click'); saveLog(); }
     return;
   }
   if (game.phase === 'augment') {
@@ -3006,7 +3044,8 @@ window.addEventListener('keydown', e => {
   if (e.code === 'KeyM') toggleMute();
   if (e.code === 'KeyT') showStats = !showStats;
   if (e.code === 'KeyN') skipWave();
-  if (e.code === 'KeyG') { game.gold += 10; pop(500, 70, '+10 골드 (테스트)', '#ffd34d'); }
+  if (e.code === 'KeyL') saveLog();
+  if (e.code === 'KeyG') { game.history.cheats = (game.history.cheats || 0) + 1; game.gold += 10; pop(500, 70, '+10 골드 (테스트)', '#ffd34d'); }
   if (e.code === 'KeyB' && game.phase === 'battle') {   // 성능 테스트: 해골 150마리 추가
     for (let i = 0; i < 150; i++) game.spawnEnemy('skeleton', FIELD.spawnX - Math.random() * 120, FIELD.top + 20 + Math.random() * (FIELD.bottom - FIELD.top - 40));
     pop(FCX, 110, '+150 해골 (테스트)', '#ff9090');
@@ -3055,7 +3094,37 @@ function tryStart() {
   streakNext = 100;
 }
 
+// ---------- 플레이 기록 ----------
+// 판이 끝나면 자동으로 이 브라우저에 최근 10판을 보관하고, 버튼(또는 L키)으로 파일 저장
+function logJson() {
+  const h = game.history;
+  return JSON.stringify({ ...h, ongoing: !game.over, wave: game.wave, hp: game.hp, gold: game.gold, augmentsNow: game.augments.map(augName) });
+}
+function keepLog() {
+  try {
+    const all = JSON.parse(localStorage.getItem('sbsh-logs') || '[]');
+    all.push(JSON.parse(logJson()));
+    localStorage.setItem('sbsh-logs', JSON.stringify(all.slice(-10)));
+  } catch (_) { /* 저장 공간 없음: 무시 */ }
+}
+function saveLog() {
+  const data = logJson();
+  const d = new Date(), pad = n => String(n).padStart(2, '0');
+  const name = `seongbyeok-log-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  try {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (_) { /* 다운로드가 막힌 환경 */ }
+  if (navigator.clipboard) navigator.clipboard.writeText(data).catch(() => {});
+  logSaved = true;
+  pop(W / 2, 120, '기록 저장됨 (파일 + 클립보드 복사)', '#9fe0a0', 18, 2);
+}
+
 function restart() {
+  logSaved = false;
   game = new Game();
   fx.length = 0; texts.length = 0; skillTags.clear(); screenFlash = null; settlePanel = null;
   banner = { text: '새 판 시작', sub: '이번엔 어떤 빌드로?', t: 2 };
@@ -3301,8 +3370,8 @@ function handleEvents() {
       case 'settle':
         settlePanel = { ...ev.settle, t: 0 };
         break;
-      case 'win': play('win'); banner = null; break;
-      case 'lose': play('lose'); banner = null; shake = 20; break;
+      case 'win': play('win'); banner = null; keepLog(); break;
+      case 'lose': play('lose'); banner = null; shake = 20; keepLog(); break;
     }
   }
   game.events.length = 0;
@@ -4744,6 +4813,8 @@ function drawEnd() {
   outlined(`최종 출전: ${units || '-'}`, W / 2, 412, { size: 14, color: '#888' });
   outlined(win ? '다른 빌드로도 이길 수 있을까?' : '다른 시너지 조합으로 다시 도전!', W / 2, 470, { size: 18, color: '#ddd' });
   btn(restartRect, '한 판 더!', true, 22);
+  btn(saveLogRect, logSaved ? '기록 저장됨 ✓' : '기록 저장', false, 20);
+  outlined('기록 파일을 Claude에게 올리면 내 플레이를 분석해 줘요 (게임 중엔 L키)', W / 2, 600, { size: 13, color: '#888' });
 }
 
 // ---------- 루프 ----------
