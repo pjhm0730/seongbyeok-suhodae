@@ -74,7 +74,7 @@ const TRAITS = {
   elf: { name: '엘프', kind: 'faction', color: '#3fae5a', counts: [2, 4, 6], role: '치명타',
     desc: ['엘프 치명타 +15%', '치명타 +30%, 치명 피해 2.5배', '치명타 +45%, 치명 피해 3배'] },
   dwarf: { name: '드워프', kind: 'faction', color: '#c9772e', counts: [2, 4, 6], role: '처치 폭발',
-    desc: ['드워프가 잡은 적 폭발 (체력 10%)', '폭발 체력 15%, 범위 증가', '폭발 체력 20%, 폭발이 한 번 더 연쇄'] },
+    desc: ['드워프가 잡은 적 폭발 (체력 7%)', '폭발 체력 10%, 범위 증가', '폭발 체력 14%, 폭발이 한 번 더 연쇄'] },
   orc: { name: '오크', kind: 'faction', color: '#6f9a3a', counts: [2, 4, 6], role: '처치 성장',
     desc: ['오크가 적을 잡을 때마다 공격력 +2% (웨이브 동안, 최대 15회)', '처치당 +4%', '처치당 +6%, 오크 흡혈 15%'] },
   dragon: { name: '용인족', kind: 'faction', color: '#c94a6a', counts: [2, 4], role: '스킬 강화',
@@ -181,6 +181,8 @@ const UNITS = {
 const MELEE_VS_AIR = 0.5;
 // 궁수 특성 유닛이 비행 적에게 주는 추가 피해 (대공 담당)
 const ANTI_AIR = 0.5;
+// 근접 견제: 적에게 붙잡힌(물리는) 원거리·지원 유닛은 공격 속도가 이만큼으로 떨어진다 → 앞줄이 필요
+const PINNED = { rate: 0.5, dur: 0.3 };
 
 // 마나: 공격 1번에 +8, 체력 100%만큼 맞으면 +50 (롤체식). 가득 차면 자동 발동.
 const MANA = { perAttack: 8, perHeal: 20, takenFull: 50 };
@@ -323,7 +325,7 @@ const ENEMIES = {
   skarcher:  { name: '해골 궁수', hp: 45, speed: 50, dps: 0, baseDmg: 1, size: 6, color: '#c9c3b0', priority: true,
     ranged: { range: 200, dmg: 11, cd: 1.3 } },
   shieldskel:{ name: '방패 해골', hp: 100, speed: 42, dps: 9, baseDmg: 2, size: 8, color: '#b8b8c8', aoeResist: 0.65 },
-  ghoul:     { name: '구울', hp: 70, speed: 95, dps: 22, baseDmg: 2, size: 7, color: '#c25a5a' },
+  ghoul:     { name: '구울', hp: 70, speed: 95, dps: 22, baseDmg: 2, size: 7, color: '#c25a5a', diver: true },  // 침투: 뒷줄 원거리를 노림
   bloater:   { name: '시체 폭탄', hp: 110, speed: 38, dps: 8, baseDmg: 3, size: 10, color: '#9aa84a',
     deathBurst: { radius: 70, dmg: 90 } },
   necro:     { name: '사령술사', hp: 130, speed: 34, dps: 0, baseDmg: 3, size: 8, color: '#6a4a9a', priority: true,
@@ -397,7 +399,7 @@ const AUGMENTS = {
   recruit:   { name: '징집', desc: '출전 인원 +1' },
   rampart:   { name: '성벽 보강', desc: '성벽 최대 체력 +50, 전부 회복' },
   deadeye:   { name: '급소 노리기', desc: '모든 유닛 치명타 +15%' },
-  volatile:  { name: '불안정한 시체', desc: '모든 처치가 작은 폭발을 일으킨다 (체력 10%)' },
+  volatile:  { name: '불안정한 시체', desc: '모든 처치가 작은 폭발을 일으킨다 (체력 6%)' },
   focusfire: { name: '집중 사격', desc: '원거리 유닛 공격력 +40%, 근접 유닛 -15%' },
   charge:    { name: '돌격 명령', desc: '근접 유닛 공속 +40%, 이동속도 +50%' },
   emblem:    { name: '문장', desc: '무작위 특성 수 +1' },
@@ -1352,8 +1354,8 @@ class Game {
       kingdomReduce: L('kingdom') >= 3 ? 0.1 : 0,
       elfCrit: [0, 0.15, 0.3, 0.45][L('elf')],
       elfCritMult: [2, 2, 2.5, 3][L('elf')],
-      dwarfExplode: [0, 0.1, 0.15, 0.2][L('dwarf')],
-      dwarfRadius: [0, 40, 52, 60][L('dwarf')],
+      dwarfExplode: [0, 0.07, 0.1, 0.14][L('dwarf')],   // v5.4 하향 (10/15/20% → 7/10/14%)
+      dwarfRadius: [0, 36, 46, 54][L('dwarf')],
       dwarfChain: L('dwarf') >= 3 ? 1 : 0,   // 연쇄는 6드워프에서 딱 한 번만
       orcStack: [0, 0.02, 0.04, 0.06][L('orc')],
       orcLs: L('orc') >= 3 ? 0.15 : 0,
@@ -1608,6 +1610,7 @@ class Game {
       let rate = u.haste * (u.rage && u.hp < u.maxHp * 0.5 ? 1 + 0.7 * u.rage : 1);
       if (u.key === 'berserker' && u.hp < u.maxHp * 0.5) rate *= 1 + u.sv.as;
       if (u.frenzyStacks) rate *= 1 + 0.06 * u.frenzyStacks;
+      if (u.pinnedT > 0) { u.pinnedT -= dt; if (def.role === 'ranged' || def.role === 'support') rate *= PINNED.rate; }
       if (u.buffT > 0) { u.buffT -= dt; rate *= 1 + u.buffAs; if (u.buffT <= 0) { u.buffAs = 0; u.buffAtk = 0; } }
       u.cd -= dt * rate;
       u.invuln = Math.max(0, u.invuln - dt);
@@ -2324,9 +2327,9 @@ class Game {
     const gen = src && src.gen !== undefined ? src.gen : -1;
     const fromDwarf = (src && src.isDwarf && gen < 0) || (gen >= 0 && gen < this.bonus.dwarfChain);
     if (fromDwarf && this.bonus.dwarfExplode > 0) {
-      this.pendingExplosions.push({ x: e.x, y: e.y, dmg: Math.min(e.maxHp * this.bonus.dwarfExplode, 600), r: this.bonus.dwarfRadius, gen: gen + 1, owner });
+      this.pendingExplosions.push({ x: e.x, y: e.y, dmg: Math.min(e.maxHp * this.bonus.dwarfExplode, 400), r: this.bonus.dwarfRadius, gen: gen + 1, owner });
     } else if (this.hasAug('volatile') && gen < 0) {
-      this.pendingExplosions.push({ x: e.x, y: e.y, dmg: e.maxHp * 0.1, r: 35, gen: 99, owner, small: true });
+      this.pendingExplosions.push({ x: e.x, y: e.y, dmg: e.maxHp * 0.06, r: 35, gen: 99, owner, small: true });
     }
     if (killer && killer.alive) {
       if (killer.isOrc && this.bonus.orcStack) killer.orcStacks = Math.min(15, killer.orcStacks + 1);
@@ -2434,6 +2437,18 @@ class Game {
           if (d < nd) { nd = d; near = f; }
         }
         nd = Math.sqrt(nd);
+        // 침투형(구울 등): 사거리 안에 원거리·지원 유닛이 있으면 앞줄을 무시하고 그쪽을 노린다
+        if (def.diver) {
+          let bd = (AGGRO_RANGE * 1.4) ** 2, back = null;
+          for (const f of fighters) {
+            if (!f.alive || f.minion) continue;
+            const r = UNITS[f.key].role;
+            if (r !== 'ranged' && r !== 'support') continue;
+            const d = dist2(e, f);
+            if (d < bd) { bd = d; back = f; }
+          }
+          if (back) { near = back; nd = Math.sqrt(bd); }
+        }
       }
 
       const baseSlow = (1 - this.bonus.shamanSlow) * (e.slow ? 1 - e.slow.f : 1);
@@ -2466,6 +2481,7 @@ class Game {
         e.biting = true;
         e.atkAng = Math.atan2(near.y - e.y, near.x - e.x);
         this.hurtFighter(near, e.dps * e.dmgMult * dt);
+        near.pinnedT = PINNED.dur;   // 근접 견제: 붙잡힌 원거리·지원 유닛은 공격이 느려진다
       }
 
       if (moving) {
@@ -2505,7 +2521,8 @@ class Game {
       if (!def.flying) {
         for (const f of fighters) {
           if (!f.alive) continue;
-          const dx = e.x - f.x, dy = e.y - f.y, min = e.size + BODY_R;
+          // 수하는 자기 몸 크기로 부딪힌다 (BODY_R로 밀면 공격 거리보다 커서 적을 계속 밀어냄 → 도망치는 것처럼 보였음)
+          const dx = e.x - f.x, dy = e.y - f.y, min = e.size + (f.minion ? f.size : BODY_R);
           const d2 = dx * dx + dy * dy;
           if (d2 >= min * min) continue;
           const d = Math.sqrt(d2) || 0.01;
@@ -3944,6 +3961,7 @@ function enemyTags(key) {
   if (d.ranged) tags.push('원거리');
   if (d.speed >= 90) tags.push('빠름');
   if (d.rusher) tags.push('돌격');
+  if (d.diver) tags.push('침투');
   if (d.summon) tags.push('소환');
   return tags;
 }
@@ -4190,6 +4208,7 @@ function enemyInfoLines(e) {
   if (d.dodge) notes.push(`회피 ${Math.round(d.dodge * 100)}% → 범위·장판 공격이 유리`);
   if (d.deathBurst) notes.push(`죽을 때 폭발해 주변 아군에게 피해 → 원거리로 처리`);
   if (d.summon) notes.push(`${ENEMIES[d.summon.kind].name} ${d.summon.count}마리를 ${d.summon.cd}초마다 소환 → 먼저 처치`);
+  if (d.diver) notes.push('침투: 가까운 원거리·서포터를 먼저 노림. 물린 원거리는 공격이 느려짐');
   if (d.rusher) notes.push('돌격: 아군을 무시하고 성벽으로 달림. 앞줄로 길을 막으면 막은 유닛을 공격');
   if (d.priority) notes.push('암살자가 우선으로 노림');
   if (e.affix) notes.push(`${ELITE_AFFIX[e.affix].name}: ${ELITE_AFFIX[e.affix].desc}`);
