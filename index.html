@@ -1760,18 +1760,28 @@ class Game {
     }
   }
 
+  // 수하가 나갈 수 있는 가장 앞(오른쪽) 선: 근접 아군 목줄 끝과 맞춘다 (너무 앞에서 싸우면 근접 아군이 못 때림)
+  minionFrontX() {
+    let x = FIELD.gridX + FIELD.cols * FIELD.cell;
+    for (const u of this.board) if (u.alive && u.homeX !== undefined && isMeleeRole(UNITS[u.key])) x = Math.max(x, u.homeX + Math.min(u.leash, FIELD.cell * 2));
+    return x;
+  }
+
   updateMinions(dt) {
+    const free = !this.spawnQueue.length && this.enemies.length <= 3;   // 남은 적 정리 때는 목줄 해제
+    const front = free ? Infinity : this.minionFrontX();
     for (const m of this.minions) {
       if (!m.alive) continue;
       if (!m.owner.alive) { m.hp -= m.maxHp * 0.25 * dt; if (m.hp <= 0) { m.alive = false; continue; } }   // 주인이 죽으면 서서히 무너짐
       m.retarget -= dt; m.cd -= dt;
       if (!m.target || !m.target.alive || m.retarget <= 0) { m.target = this.nearestEnemy(m, false); m.retarget = 0.3; }
       const t = m.target;
-      if (!t) continue;
+      if (!t) { if (m.x > front) m.x = Math.max(front, m.x - m.speed * dt); continue; }
       const d = Math.sqrt(dist2(m, t)), reach = m.size + t.size + 6;
       if (d > reach) {
         const step = Math.min(m.speed * dt, d - reach + 1);
         m.x += (t.x - m.x) / d * step; m.y += (t.y - m.y) / d * step;
+        if (m.x > front) m.x = Math.max(front, m.x - m.speed * dt * 2);   // 앞선 밖으로는 안 나가고 거기서 길을 막는다
         m.y = clamp(m.y, FIELD.top + 10, FIELD.bottom - 10);
         m.biting = false;
       } else {
@@ -2612,11 +2622,16 @@ class Game {
           const d = Math.sqrt(d2) || 0.01;
           // 정면으로 부딪히면 위아래 어느 쪽으로 비켜설지 정해서 끼임 방지
           const nx = d > 0.02 ? dx / d : 1, ny = d > 0.02 ? dy / d : (e.wobble > Math.PI ? 1 : -1);
-          e.x = f.x + nx * min; e.y = f.y + ny * min;
+          // 보스는 아군에게 밀리지 않는다: 대신 아군이 비켜선다
+          if (def.boss) { f.x = e.x - nx * min; f.y = clamp(e.y - ny * min, FIELD.top + 10, FIELD.bottom - 10); }
+          else { e.x = f.x + nx * min; e.y = f.y + ny * min; }
         }
       }
       e.y = clamp(e.y, FIELD.top + e.size, FIELD.bottom - e.size);
       if (e.x > FIELD.spawnX + 20) e.x = FIELD.spawnX + 20;
+      // 한 번 전장에 들어온 적은 다시 화면 밖(오른쪽)으로 밀려나가지 않는다
+      if (e.x < FIELD.right - e.size) e.entered = true;
+      else if (e.entered) e.x = FIELD.right - e.size;
 
       if (e.x <= FIELD.baseX) {
         e.alive = false;
