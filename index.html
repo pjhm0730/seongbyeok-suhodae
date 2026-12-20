@@ -2566,6 +2566,8 @@ class Game {
         }
       }
 
+      // 전투가 150초를 넘기면 적은 아군을 무시하고 성벽으로 간다 (딜 없는 회복 팀과 영원히 싸우는 교착 방지)
+      if (this.time >= 150) { near = null; nd = Infinity; }
       const baseSlow = (1 - this.bonus.shamanSlow) * (e.slow ? 1 - e.slow.f : 1);
       let moving = true, slow = baseSlow;
       if (def.ranged && near && nd <= def.ranged.range) {
@@ -2632,8 +2634,8 @@ class Game {
           }
         }
       }
-      // 땅 위 적은 아군 몸을 통과하지 못한다 → 앞줄이 벽이 되어 막아선다
-      if (!def.flying) {
+      // 땅 위 적은 아군 몸을 통과하지 못한다 → 앞줄이 벽이 되어 막아선다 (150초가 지나면 교착 방지로 통과)
+      if (!def.flying && this.time < 150) {
         for (const f of fighters) {
           if (!f.alive) continue;
           // 수하는 자기 몸 크기로 부딪힌다 (BODY_R로 밀면 공격 거리보다 커서 적을 계속 밀어냄 → 도망치는 것처럼 보였음)
@@ -2806,6 +2808,12 @@ const FX_MAX = F.kind === 'webgl' ? 800 : 300; // 이펙트 개수 상한 (WebGL
 
 let game = new Game(params.has('seed') ? +params.get('seed') : undefined);
 let noCmd = params.has('nocmd');
+// 플레이 기록 자동 수집: 개발자의 구글 시트(Apps Script 웹 앱) 주소. 비어 있으면 기능 꺼짐.
+const LOG_ENDPOINT = '';
+const store = { get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} } };
+let sendConsent = store.get('sbsh-send') === '1';   // 기본은 꺼짐 (본인이 체크해야 보냄)
+let logSent = false;
+const playerId = store.get('sbsh-pid') || (() => { const id = Math.random().toString(36).slice(2, 10); store.set('sbsh-pid', id); return id; })();
 let speed = 1;
 let paused = false;
 let showStats = true;
@@ -2853,6 +2861,7 @@ const augRect = i => ({ x: W / 2 - 480 + i * 330, y: 230, w: 300, h: 230 });
 const CMD_KEYS = Object.keys(COMMANDERS);
 const cmdRect = i => ({ x: W / 2 - 470 + i * 237, y: 200, w: 225, h: 270 });
 const cmdChip = { x: 8, y: 64, w: 164, h: 26 };
+const consentRect = { x: W / 2 - 260, y: 528, w: 520, h: 34 };
 // 새 판은 지휘관 고르기부터 (?nocmd 로 건너뛰기)
 const pickingCmd = () => !game.commander && !noCmd && game.wave === 1 && game.phase === 'prep' && !game.over;
 const statTabRect = i => ({ x: UI.stats.x + 8 + i * 82, y: UI.stats.y + 6, w: 78, h: 22 });
@@ -2927,6 +2936,7 @@ canvas.addEventListener('pointerdown', e => {
     return;
   }
   if (pickingCmd()) {
+    if (LOG_ENDPOINT && inRect(p, consentRect)) { sendConsent = !sendConsent; store.set('sbsh-send', sendConsent ? '1' : '0'); play('click'); return; }
     for (let i = 0; i < CMD_KEYS.length; i++) if (inRect(p, cmdRect(i))) { pickCommander(i); return; }
     return;
   }
@@ -3107,6 +3117,18 @@ function keepLog() {
     localStorage.setItem('sbsh-logs', JSON.stringify(all.slice(-10)));
   } catch (_) { /* 저장 공간 없음: 무시 */ }
 }
+// 동의한 경우에만, 판이 끝나거나(또는 3웨이브 이상 하다 그만두면) 한 번 보낸다
+function sendLog() {
+  if (!LOG_ENDPOINT || !sendConsent || logSent || game.history.waves.length < (game.over ? 1 : 3)) return;
+  logSent = true;
+  const body = JSON.stringify({ ...JSON.parse(logJson()), pid: playerId, sentAt: Date.now() });
+  try {
+    if (navigator.sendBeacon && navigator.sendBeacon(LOG_ENDPOINT, new Blob([body], { type: 'text/plain' }))) return;
+    fetch(LOG_ENDPOINT, { method: 'POST', mode: 'no-cors', keepalive: true, headers: { 'Content-Type': 'text/plain' }, body }).catch(() => {});
+  } catch (_) { /* 네트워크 오류는 무시 */ }
+}
+addEventListener('pagehide', sendLog);
+
 function saveLog() {
   const data = logJson();
   const d = new Date(), pad = n => String(n).padStart(2, '0');
@@ -3124,7 +3146,9 @@ function saveLog() {
 }
 
 function restart() {
+  sendLog();
   logSaved = false;
+  logSent = false;
   game = new Game();
   fx.length = 0; texts.length = 0; skillTags.clear(); screenFlash = null; settlePanel = null;
   banner = { text: '새 판 시작', sub: '이번엔 어떤 빌드로?', t: 2 };
@@ -3370,8 +3394,8 @@ function handleEvents() {
       case 'settle':
         settlePanel = { ...ev.settle, t: 0 };
         break;
-      case 'win': play('win'); banner = null; keepLog(); break;
-      case 'lose': play('lose'); banner = null; shake = 20; keepLog(); break;
+      case 'win': play('win'); banner = null; keepLog(); sendLog(); break;
+      case 'lose': play('lose'); banner = null; shake = 20; keepLog(); sendLog(); break;
     }
   }
   game.events.length = 0;
@@ -4704,7 +4728,14 @@ function drawCommanderPick() {
     let ly = r.y + 140;
     c.lines.forEach(line => wrap(line, r.w - 30, 14).forEach(l => { text(l, r.x + r.w / 2, ly, { size: 14, align: 'center', color: '#eadfc8' }); ly += 20; }) || (ly += 6));
   });
-  outlined('정식판에서는 지휘관을 해금하고 키우는 요소가 들어갈 예정', W / 2, 510, { size: 13, color: '#888' });
+  outlined('정식판에서는 지휘관을 해금하고 키우는 요소가 들어갈 예정', W / 2, 505, { size: 13, color: '#888' });
+  if (LOG_ENDPOINT) {
+    const r = consentRect, hov = inRect(mouse, r);
+    ctx.fillStyle = hov ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.06)'; rr(r.x, r.y, r.w, r.h, 8); ctx.fill();
+    ctx.strokeStyle = sendConsent ? '#9fe0a0' : '#888'; ctx.lineWidth = 2; rr(r.x + 12, r.y + 8, 18, 18, 4); ctx.stroke();
+    if (sendConsent) text('✓', r.x + 21, r.y + 23, { size: 16, align: 'center', color: '#9fe0a0', weight: 700 });
+    text('익명 플레이 기록을 개발자에게 보내기 (게임 개선용, 이름·기기 정보 없음)', r.x + 40, r.y + 22, { size: 13.5, color: sendConsent ? '#dff5df' : '#bbb' });
+  }
 }
 
 function drawAugment() {
@@ -4814,7 +4845,7 @@ function drawEnd() {
   outlined(win ? '다른 빌드로도 이길 수 있을까?' : '다른 시너지 조합으로 다시 도전!', W / 2, 470, { size: 18, color: '#ddd' });
   btn(restartRect, '한 판 더!', true, 22);
   btn(saveLogRect, logSaved ? '기록 저장됨 ✓' : '기록 저장', false, 20);
-  outlined('기록 파일을 Claude에게 올리면 내 플레이를 분석해 줘요 (게임 중엔 L키)', W / 2, 600, { size: 13, color: '#888' });
+  outlined(logSent ? '플레이 기록을 개발자에게 보냈어요. 고마워요!' : '기록 파일을 Claude에게 올리면 내 플레이를 분석해 줘요 (게임 중엔 L키)', W / 2, 600, { size: 13, color: logSent ? '#9fe0a0' : '#888' });
 }
 
 // ---------- 루프 ----------
