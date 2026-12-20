@@ -156,6 +156,8 @@ const UNITS = {
     hp: 620, atk: 50, as: 1.1, range: 34, ms: 125, attack: 'melee' },
   ogre:      { name: '오우거', short: '오', cost: 3, traits: ['orc', 'knight'], role: 'tank',
     hp: 1350, atk: 58, as: 0.7, range: 44, ms: 60, attack: 'spin', radius: 60 },
+  necromancer: { name: '오크 강령술사', short: '령', cost: 3, traits: ['orc', 'mage'], role: 'ranged',
+    hp: 520, atk: 42, as: 0.7, range: 250, ms: 65, attack: 'bolt', radius: 35 },
   warchief:  { name: '오크 대족장', short: '족', cost: 4, traits: ['orc', 'warrior'], role: 'melee',
     hp: 1550, atk: 98, as: 0.85, range: 42, ms: 85, attack: 'cleave', radius: 60 },
   // ----- 용인족 (6) -----
@@ -262,6 +264,10 @@ const SKILLS = {
   orcshaman: { name: '저주의 토템', type: 'active', kind: 'curse', mana: 80, v: { amp: [0.2, 0.3, 0.45] },
     desc: v => `범위의 적이 5초간 받는 피해 +${P(v.amp)}`, scale: ['피해 증가', 'amp', P],
     star3: { name: '수렁의 저주', desc: '저주받은 적은 이동 속도도 40% 느려진다' } },
+  necromancer: { name: '죽음의 군단', type: 'passive', kind: 'raise', v: { chance: [0.4, 0.5, 0.6], cap: [3, 4, 6] },
+    desc: v => `주변에서 적이 죽으면 ${P(v.chance)} 확률로 해골 수하로 일으킨다 (최대 ${v.cap}마리, 웨이브가 끝나면 흩어짐)`,
+    scale: ['최대 수하', 'cap', x => `${x}마리`],
+    star3: { name: '망자의 왕', desc: '죽은 적이 해골 대신 원래 모습(좀비·구울·철갑 해골 등) 그대로, 더 강하게 일어난다' } },
   wolfrider: { name: '덮치기', type: 'active', kind: 'pounce', mana: 70, v: { dmg: [160, 290, 520], count: [1, 1, 3] },
     desc: v => `가장 뒤의 원거리·정예 적에게 뛰어들어 ${v.dmg} 피해`, scale: ['피해', 'dmg', String],
     star3: { name: '사냥 무리', desc: '연속으로 3번 덮친다' } },
@@ -368,6 +374,8 @@ const TAUNT = { cd: 6, radius: 170, dur: 3 };
 const AGGRO_RANGE = 230; // 근접 적이 아군을 발견하는 거리 (v5: 110 → 230)
 // 아군이 배치 칸(집)에서 벗어날 수 있는 거리 (칸 수). 탱커는 앞줄을 지키고, 원거리는 거의 제자리
 const LEASH = { tank: 1.5, melee: 2.5, ranged: 2, support: 3 };
+// 강령술사 수하: 시체를 일으킬 수 있는 거리, 수하 능력치 = 강령술사 능력치 × 배율
+const MINION = { raiseRange: 260, hpMult: 0.45, dpsMult: 0.9, speed: 75, star3Mult: 1.6 };
 const BODY_R = 13;       // 아군 몸 반지름: 땅 위 적은 이 안으로 못 들어온다
 
 // 증강: 팀 전체 규칙을 바꾼다. 3/6/9/12/15웨이브 후 3개 중 1개
@@ -908,6 +916,7 @@ const SOUNDS = {
   skill:   () => gate('skill', 0.15) && (tone({ freq: 440, to: 880, dur: 0.3, type: 'triangle', vol: 0.1, attack: 0.03, rev: 0.6 }), tone({ freq: 660, to: 1320, dur: 0.3, type: 'sine', vol: 0.07, attack: 0.03, delay: 0.04, rev: 0.6 }), whoosh({ dur: 0.25, vol: 0.08, from: 300, to: 4000 })),
   skill3:  () => gate('skill3', 0.2) && ([523, 784, 1047].forEach((f, i) => tone({ freq: f, dur: 0.5, type: 'triangle', vol: 0.09, attack: 0.02, delay: i * 0.05, rev: 0.7 })), whoosh({ dur: 0.35, vol: 0.12, from: 200, to: 6000 }), thump({ freq: 90, vol: 0.3, dur: 0.3 })),
   taunt:   () => gate('taunt', 0.4) && (metal(320, { dur: 0.5, vol: 0.12, rev: 0.5 }), tone({ freq: 110, to: 90, dur: 0.35, type: 'sawtooth', vol: 0.07, filter: 600 })),
+  raise:   () => gate('raise', 0.25) && (tone({ freq: 160, to: 90, dur: 0.45, type: 'sawtooth', vol: 0.06, filter: 900, rev: 0.6 }), noise({ dur: 0.35, vol: 0.08, freq: 500, to: 1500, type: 'bandpass', q: 2, rev: 0.5 })),
   heal:    () => gate('heal', 0.25) && [784, 988, 1175].forEach((f, i) => tone({ freq: f, dur: 0.4, type: 'sine', vol: 0.05, attack: 0.03, delay: i * 0.05, rev: 0.7 })),
   baseHit: () => gate('baseHit', 0.12) && (thump({ freq: 70, vol: 0.4, dur: 0.25 }), noise({ dur: 0.35, vol: 0.18, freq: 500, to: 120, rev: 0.5 }), metal(180, { dur: 0.3, vol: 0.05 })),
   unitDie: () => gate('unitDie', 0.2) && (tone({ freq: 330, to: 110, dur: 0.5, type: 'triangle', vol: 0.14, rev: 0.6 }), noise({ dur: 0.3, vol: 0.1, freq: 800, to: 200 })),
@@ -1042,6 +1051,7 @@ class Game {
     this.projectiles = [];
     this.zones = [];
     this.wards = [];
+    this.minions = [];
     this.pendingExplosions = [];
     this.spawnQueue = [];
     this.events = [];
@@ -1470,6 +1480,7 @@ class Game {
     this.projectiles = [];
     this.zones = [];
     this.wards = [];
+    this.minions = [];
     this.pendingExplosions = [];
     this.bonus = this.computeBonuses();
     for (const u of this.board) {
@@ -1539,9 +1550,12 @@ class Game {
     }
     const fighters = this.board.filter(u => u.alive);
     this.updateFighters(fighters, dt);
+    this.updateMinions(dt);
     this.updateProjectiles(dt);
     this.updateZones(dt);
-    this.updateEnemies(fighters, dt);
+    // 적은 강령술사 수하도 아군으로 보고 공격하거나 막힌다
+    this.minions = this.minions.filter(m => m.alive);
+    this.updateEnemies(this.minions.length ? fighters.concat(this.minions) : fighters, dt);
     this.processExplosions();
     this.enemies = this.enemies.filter(e => e.alive);
 
@@ -1643,6 +1657,55 @@ class Game {
         if (u.active) {
           this.gainMana(u, MANA.perAttack);
           if (u.mana >= u.manaMax) { u.mana = 0; this.castSkill(u, t, fighters); }
+        }
+      }
+    }
+  }
+
+  // ---------- 강령술사: 죽은 적을 수하로 일으키기 ----------
+  tryRaise(e) {
+    for (const u of this.board) {
+      if (!u.alive || u.skill?.kind !== 'raise') continue;
+      if (dist2(u, e) > MINION.raiseRange ** 2) continue;
+      if (this.minions.filter(m => m.alive && m.owner === u).length >= u.sv.cap) continue;
+      if (this.rng() >= u.sv.chance) continue;
+      const s3 = u.star === 3;
+      // 3성: 죽은 적 모습 그대로(정예는 일반으로), 그 외: 해골
+      const kind = s3 && !e.def.flying ? e.kind : 'skeleton';
+      const ed = ENEMIES[kind];
+      const mult = s3 ? MINION.star3Mult * Math.max(1, Math.sqrt(ed.hp / ENEMIES.skeleton.hp) * 0.6) : 1;
+      const hp = u.maxHp * MINION.hpMult * mult;
+      this.minions.push({
+        minion: true, owner: u, kind, alive: true, x: e.x, y: e.y,
+        hp, maxHp: hp, dps: u.atk * MINION.dpsMult * mult * (u.skillAmp || 1),
+        size: Math.min(12, ed.size), speed: Math.max(MINION.speed, Math.min(ed.speed, 110)),
+        reduce: 0, shield: 0, invuln: 0, cd: 0, target: null, retarget: 0, born: this.time, wobble: this.rng() * 6.28,
+      });
+      this.events.push({ type: 'raise', x: e.x, y: e.y, uid: u.uid, name: s3 ? u.skill.star3.name : u.skill.name, star3: s3 });
+      return;   // 시체 하나는 한 번만 일으킨다
+    }
+  }
+
+  updateMinions(dt) {
+    for (const m of this.minions) {
+      if (!m.alive) continue;
+      if (!m.owner.alive) { m.hp -= m.maxHp * 0.25 * dt; if (m.hp <= 0) { m.alive = false; continue; } }   // 주인이 죽으면 서서히 무너짐
+      m.retarget -= dt; m.cd -= dt;
+      if (!m.target || !m.target.alive || m.retarget <= 0) { m.target = this.nearestEnemy(m, false); m.retarget = 0.3; }
+      const t = m.target;
+      if (!t) continue;
+      const d = Math.sqrt(dist2(m, t)), reach = m.size + t.size + 6;
+      if (d > reach) {
+        const step = Math.min(m.speed * dt, d - reach + 1);
+        m.x += (t.x - m.x) / d * step; m.y += (t.y - m.y) / d * step;
+        m.y = clamp(m.y, FIELD.top + 10, FIELD.bottom - 10);
+        m.biting = false;
+      } else {
+        m.biting = true; m.atkAng = Math.atan2(t.y - m.y, t.x - m.x);
+        if (m.cd <= 0) {
+          m.cd = 0.8;
+          this.damage(t, m.dps * 0.8, { owner: m.owner, crit: 0, melee: true }, false, true);
+          m.lastAtk = this.time;
         }
       }
     }
@@ -2243,6 +2306,7 @@ class Game {
         if (killer.star === 3) killer.frenzyStacks = Math.min(15, killer.frenzyStacks + 1);
       }
     }
+    if (!e.def.boss) this.tryRaise(e);
     // 시체 폭탄: 주변 아군에게 피해
     if (e.def.deathBurst) {
       const b = e.def.deathBurst;
@@ -2442,6 +2506,7 @@ class Game {
       for (const e of this.enemiesInRadius(f, 75)) this.damage(e, 60 + f.maxHp * 0.04, { owner: f, crit: 0 }, true, true);
       this.events.push({ type: 'blast', x: f.x, y: f.y, r: 75, color: '#c9d4e8', chain: true });
     }
+    if (f.hp <= 0 && f.minion) { f.alive = false; this.events.push({ type: 'minionDeath', x: f.x, y: f.y }); return; }
     if (f.hp <= 0) {
       // 드워프 광전사 3성: 불굴
       if (f.key === 'berserker' && f.star === 3 && !f.undyingUsed) {
@@ -2499,6 +2564,7 @@ class Game {
     this.enemies = [];
     this.projectiles = [];
     this.zones = [];
+    this.minions = [];   // 수하는 웨이브가 끝나면 흩어진다
     for (const u of this.board) this.clearFighter(u);
     this.tryMerge();   // 전투 중에 산 유닛은 여기서 합성
     this.events.push({ type: 'settle', settle });
@@ -2951,6 +3017,17 @@ function handleEvents() {
         play('taunt');
         sparks(ev.x, ev.y, 20, '#ff5a3d', 120, 3.5, 0.6);
         pop(ev.x, ev.y - 40, '불굴!', '#ff7a5a', 20, 1.2, { popScale: 1 });
+        break;
+      case 'raise': {
+        // 강령술사: 시체가 초록 불꽃과 함께 수하로 일어남
+        play('raise');
+        fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: ev.star3 ? 34 : 24, life: 0.5, max: 0.5, color: '#7dffb0', fill: true, thin: true });
+        sparks(ev.x, ev.y, ev.star3 ? 12 : 7, '#7dffb0', 70, 3, 0.55);
+        if (!skillTags.has(ev.uid)) skillTags.set(ev.uid, { name: ev.name, t: 1.1, max: 1.1, color: '#7dffb0', star3: ev.star3 });
+        break;
+      }
+      case 'minionDeath':
+        sparks(ev.x, ev.y, 6, '#9fdcb0', 60, 2.5, 0.4);
         break;
       case 'fighterDeath':
         play('unitDie');
@@ -3512,6 +3589,29 @@ function drawAttackFx(u, x, y, pose) {
   F.alpha(1);
 }
 
+// 강령술사 수하: 적 스프라이트를 오른쪽(적 방향)으로 돌려서, 발밑 초록 불꽃 + 초록 체력바
+function drawMinion(mn) {
+  const spr = enemySprite(mn.kind, false), s = mn.size;
+  const scale = Math.max(1.6, (s * 2.7) / spr.width);
+  const feet = mn.y + s * 0.9;
+  const rise = Math.min(1, (game.time - mn.born) / 0.35);   // 땅에서 솟아오르는 연출
+  F.ellipse(mn.x, feet, s * 0.9, s * 0.35, 'rgba(0,0,0,0.3)');
+  F.alpha(0.55 + 0.25 * Math.sin(uiTime * 6 + mn.wobble));
+  F.ellipseStroke(mn.x, feet, s * 1.3, s * 0.55, 2, '#7dffb0');
+  F.alpha(1);
+  const walk = mn.biting ? Math.max(0, Math.sin(game.time * 14 + mn.wobble)) * 2 : Math.abs(Math.sin(game.time * 9 + mn.wobble)) * 1.5;
+  const ox = mn.biting ? Math.cos(mn.atkAng || 0) * 4 * Math.max(0, Math.sin(game.time * 14 + mn.wobble)) : 0;
+  const sw = spr.width * scale, sh = spr.height * scale * rise;
+  F.alpha(0.92);
+  F.sprite(spr, mn.x + ox, feet - walk, sw, sh, false);
+  F.alpha(0.25); F.glow(mn.x, feet - sh * 0.5, sw * 0.6, [[0, '#7dffb0'], [1, 'rgba(0,0,0,0)']]); F.alpha(1);
+  if (mn.hp < mn.maxHp) {
+    const top = feet - sh;
+    F.rect(mn.x - s, top - 5, s * 2, 3, '#123');
+    F.rect(mn.x - s, top - 5, s * 2 * Math.max(0, mn.hp / mn.maxHp), 3, '#7dffb0');
+  }
+}
+
 // 스킬 이름표: 유닛 머리 위 작은 말풍선. 처음에 살짝 튀어오르고 끝에 흐려진다
 function drawSkillTag(tg, x, y) {
   const age = tg.max - tg.t;
@@ -3541,6 +3641,7 @@ function drawActors() {
     list.push({ y: pos.y, u, battle, pos });
   }
   for (const e of game.enemies) if (e.alive) list.push({ y: e.y, e });
+  if (game.minions) for (const mn of game.minions) if (mn.alive) list.push({ y: mn.y, mn });
   list.sort((a, b) => a.y - b.y);
   let boss = null;
   const selUid = selected && selected.kind === 'unit' ? selected.uid : null;
@@ -3566,6 +3667,7 @@ function drawActors() {
       }
       continue;
     }
+    if (it.mn) { drawMinion(it.mn); continue; }
     const e = it.e, d = e.def, s = e.size;
     const spr = enemySprite(e.kind, e.flash > 0);
     const scale = Math.max(1.6, (s * 2.7) / spr.width);
