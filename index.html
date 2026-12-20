@@ -316,7 +316,7 @@ const ENEMIES = {
     ranged: { range: 230, dmg: 14, cd: 1.6 }, summon: { kind: 'skeleton', count: 3, cd: 4.5 } },
   armored:   { name: '철갑 해골', hp: 170, speed: 34, dps: 13, baseDmg: 3, size: 9, color: '#8a8f9e', armor: 14 },
   wraith:    { name: '망령', hp: 70, speed: 75, dps: 0, baseDmg: 2, size: 7, color: '#9fd8e8', flying: true, dodge: 0.25 },
-  rider:     { name: '해골 기병', hp: 120, speed: 125, dps: 18, baseDmg: 3, size: 9, color: '#d8c8a0' },
+  rider:     { name: '해골 기병', hp: 120, speed: 125, dps: 18, baseDmg: 3, size: 9, color: '#d8c8a0', rusher: true },  // 돌격: 어그로 무시, 막히면 그 아군 공격
   giant:     { name: '시체 거인', hp: 3600, speed: 20, dps: 0, baseDmg: 15, size: 26, color: '#6d8a4a', boss: true,
     slam: { radius: 85, dmg: 80, cd: 2.4 } },
   lich:      { name: '리치', hp: 6500, speed: 16, dps: 0, baseDmg: 25, size: 22, color: '#5a7bd6', boss: true,
@@ -365,7 +365,10 @@ const ENEMY_DMG_GROWTH = 0.02;  // 웨이브마다 적 공격력 +6%
 
 // 도발: 탱커(와 도발 유물 장착 유닛)가 주기적으로 주변 적을 끌어당김
 const TAUNT = { cd: 6, radius: 170, dur: 3 };
-const AGGRO_RANGE = 110; // 근접 적이 아군을 발견하는 거리
+const AGGRO_RANGE = 230; // 근접 적이 아군을 발견하는 거리 (v5: 110 → 230)
+// 아군이 배치 칸(집)에서 벗어날 수 있는 거리 (칸 수). 탱커는 앞줄을 지키고, 원거리는 거의 제자리
+const LEASH = { tank: 1.5, melee: 2.5, ranged: 2, support: 3 };
+const BODY_R = 13;       // 아군 몸 반지름: 땅 위 적은 이 안으로 못 들어온다
 
 // 증강: 팀 전체 규칙을 바꾼다. 3/6/9/12/15웨이브 후 3개 중 1개
 const AUGMENTS = {
@@ -1359,10 +1362,10 @@ class Game {
   makeFighter(u, keepPos) {
     const c = cellCenter(u.col, u.row);
     if (!keepPos || u.x === undefined) { u.x = c.x; u.y = c.y; }
-    u.homeX = c.x;
+    // 배치한 칸이 '집'. 역할마다 집에서 벗어날 수 있는 거리(목줄)가 다르다
+    u.homeX = c.x; u.homeY = c.y;
     const role = UNITS[u.key].role;
-    // 암살자는 뒤쪽 핵심 적까지 파고든다
-    u.leashX = UNITS[u.key].traits.includes('assassin') ? FIELD.right - 20 : c.x + (role === 'tank' ? 300 : role === 'melee' ? 340 : 90);
+    u.leash = UNITS[u.key].traits.includes('assassin') ? Infinity : FIELD.cell * LEASH[role];
     u.alive = true;
     u.cd = this.rng() * 0.4;
     u.target = null;
@@ -1573,13 +1576,8 @@ class Game {
       for (const u of fighters) if (dist2(u, h) <= def.healRadius ** 2) u.haste = Math.max(u.haste, 1 + def.hasteAura);
     }
 
-    // 원거리 유닛은 앞줄(탱커·근접) 바로 뒤까지는 따라 나가서 지원 사격한다
-    let front = 0;
-    for (const u of fighters) if (isMeleeRole(UNITS[u.key])) front = Math.max(front, u.x);
-
     for (const u of fighters) {
       const def = UNITS[u.key];
-      const leash = def.role === 'ranged' ? Math.max(u.leashX, front - 70) : u.leashX;
       let rate = u.haste * (u.rage && u.hp < u.maxHp * 0.5 ? 1 + 0.7 * u.rage : 1);
       if (u.key === 'berserker' && u.hp < u.maxHp * 0.5) rate *= 1 + u.sv.as;
       if (u.frenzyStacks) rate *= 1 + 0.06 * u.frenzyStacks;
@@ -1626,15 +1624,16 @@ class Game {
         u.retarget = 0.25;
       }
       const t = u.target;
-      if (!t) continue;
+      if (!t) { this.moveToward(u, u.homeX, u.homeY, dt); continue; }
       const d = Math.sqrt(dist2(u, t));
       const reach = u.range + t.size;
       if (d > reach) {
-        const step = Math.min(u.ms * dt, d - reach + 1);
-        u.x += ((t.x - u.x) / d) * step;
-        u.y += ((t.y - u.y) / d) * step;
-        u.x = clamp(u.x, FIELD.baseX + 10, this.spawnQueue.length ? leash : FIELD.right - 10);
-        u.y = clamp(u.y, FIELD.top + 10, FIELD.bottom - 10);
+        // 사거리 밖: 적 쪽으로 가되 집에서 목줄 거리 안에서만. 목줄 끝이면 거기서 버틴다
+        // (적이 다 나오고 나면 목줄이 풀려 남은 적을 정리하러 간다)
+        const free = !this.spawnQueue.length && this.enemies.length <= 3;
+        const gx = t.x - (t.x - u.x) / d * (reach - 2), gy = t.y - (t.y - u.y) / d * (reach - 2);
+        const p = free ? { x: gx, y: gy } : this.leashPoint(u, gx, gy);
+        this.moveToward(u, p.x, p.y, dt);
       } else if (u.cd <= 0) {
         u.cd = 1 / u.as;
         u.facing = Math.atan2(t.y - u.y, t.x - u.x);
@@ -1647,6 +1646,22 @@ class Game {
         }
       }
     }
+  }
+
+  // 집(배치 칸)에서 목줄 거리 안쪽으로 목표 지점을 당긴다
+  leashPoint(u, x, y) {
+    const dx = x - u.homeX, dy = y - u.homeY, d = Math.hypot(dx, dy);
+    if (d <= u.leash) return { x, y };
+    return { x: u.homeX + dx / d * u.leash, y: u.homeY + dy / d * u.leash };
+  }
+
+  moveToward(u, x, y, dt) {
+    const dx = x - u.x, dy = y - u.y, d = Math.hypot(dx, dy);
+    if (d < 2) return false;
+    const step = Math.min(u.ms * dt, d);
+    u.x = clamp(u.x + dx / d * step, FIELD.baseX + 10, FIELD.right - 10);
+    u.y = clamp(u.y + dy / d * step, FIELD.top + 10, FIELD.bottom - 10);
+    return true;
   }
 
   gainMana(u, amount) {
@@ -1698,12 +1713,20 @@ class Game {
       const r = f.hp / f.maxHp;
       if (r < bestRatio) { bestRatio = r; best = f; }
     }
-    if (!best) return;
+    if (!best) {
+      // 다친 아군이 없으면 가장 가까운 전투 아군을 살짝 뒤에서 따라다닌다
+      let buddy = null, bd = Infinity;
+      for (const f of fighters) {
+        if (f === u || !f.alive || UNITS[f.key].attack === 'heal') continue;
+        const d2 = dist2(u, f);
+        if (d2 < bd) { bd = d2; buddy = f; }
+      }
+      if (buddy && Math.sqrt(bd) > 70) this.moveToward(u, buddy.x - 45, buddy.y, dt);
+      return;
+    }
     const d = Math.sqrt(dist2(u, best));
     if (d > u.range) {
-      const step = u.ms * dt;
-      u.x += ((best.x - u.x) / d) * step;
-      u.y += ((best.y - u.y) / d) * step;
+      this.moveToward(u, best.x, best.y, dt);
     } else if (u.cd <= 0) {
       u.cd = 1 / u.as;
       u.lastAtk = this.time;
@@ -1858,7 +1881,7 @@ class Game {
   // 유닛 고유 스킬 발동 (마나 가득). 3성이면 강화판. 스킬 피해는 용인족 시너지로 증폭.
   castSkill(u, t, fighters) {
     const sk = u.skill, v = u.sv, s3 = u.star === 3;
-    this.events.push({ type: 'skill', name: s3 ? sk.star3.name : sk.name, x: u.x, y: u.y, star3: s3 });
+    this.events.push({ type: 'skill', name: s3 ? sk.star3.name : sk.name, x: u.x, y: u.y, star3: s3, uid: u.uid, key: u.key });
     u.lastCast = this.time;
     const area = u.areaMult || 1;
     const amp = u.skillAmp || 1;
@@ -2353,7 +2376,7 @@ class Game {
 
       if (moving) {
         let vx = -e.speed * slow, vy = Math.sin(this.time * 2 + e.wobble) * e.speed * 0.15 * slow;
-        if (near && (e.dps > 0 || def.slam) && (nd < AGGRO_RANGE || e.taunt)) {
+        if (near && (e.dps > 0 || def.slam) && ((nd < AGGRO_RANGE && !def.rusher) || e.taunt)) {
           vx = ((near.x - e.x) / nd) * e.speed * baseSlow;
           vy = ((near.y - e.y) / nd) * e.speed * baseSlow;
         }
@@ -2376,6 +2399,19 @@ class Game {
               if (!def.boss) { e.x += dx * push; e.y += dy * push; }
             }
           }
+        }
+      }
+      // 땅 위 적은 아군 몸을 통과하지 못한다 → 앞줄이 벽이 되어 막아선다
+      if (!def.flying) {
+        for (const f of fighters) {
+          if (!f.alive) continue;
+          const dx = e.x - f.x, dy = e.y - f.y, min = e.size + BODY_R;
+          const d2 = dx * dx + dy * dy;
+          if (d2 >= min * min) continue;
+          const d = Math.sqrt(d2) || 0.01;
+          // 정면으로 부딪히면 위아래 어느 쪽으로 비켜설지 정해서 끼임 방지
+          const nx = d > 0.02 ? dx / d : 1, ny = d > 0.02 ? dy / d : (e.wobble > Math.PI ? 1 : -1);
+          e.x = f.x + nx * min; e.y = f.y + ny * min;
         }
       }
       e.y = clamp(e.y, FIELD.top + e.size, FIELD.bottom - e.size);
@@ -2521,6 +2557,7 @@ let showStats = true;
 let statTab = 0;          // 0 딜량, 1 받은 피해, 2 힐량
 const fx = [];            // 이펙트
 const texts = [];         // 떠오르는 글자
+const skillTags = new Map(); // 유닛 uid → 머리 위 스킬 이름표 { name, t, max, color, star3 }
 let shake = 0;
 let hitStop = 0;
 let wallFlash = 0;
@@ -2780,7 +2817,7 @@ function tryStart() {
 
 function restart() {
   game = new Game();
-  fx.length = 0; texts.length = 0; settlePanel = null;
+  fx.length = 0; texts.length = 0; skillTags.clear(); settlePanel = null;
   banner = { text: '새 판 시작', sub: '이번엔 어떤 빌드로?', t: 2 };
 }
 
@@ -2888,11 +2925,16 @@ function handleEvents() {
         shake = Math.max(shake, ev.dmg >= 10 ? 14 : 3);
         pop(FIELD.baseX + 14, ev.y, `-${ev.dmg}`, '#ff5050', ev.dmg >= 10 ? 24 : 16, 0.8);
         break;
-      case 'skill':
+      case 'skill': {
         play(ev.star3 ? 'skill3' : 'skill');
-        pop(ev.x, ev.y - 36, ev.name, ev.star3 ? '#ff9de2' : '#9ff0ff', ev.star3 ? 20 : 17, 1.1, { popScale: ev.star3 ? 1 : 0.6 });
-        if (ev.star3) fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: 46, life: 0.5, max: 0.5, color: '#ff9de2', fill: false });
+        // 스킬 표시: 유닛 머리 위에 스킬 이름표(따라다님) + 직업색 빛 고리·반짝이
+        const col = ev.star3 ? '#ff9de2' : ev.key ? TRAITS[UNITS[ev.key].traits[1]].color : '#9ff0ff';
+        if (ev.uid !== undefined) skillTags.set(ev.uid, { name: ev.name, t: 1.3, max: 1.3, color: col, star3: ev.star3 });
+        else pop(ev.x, ev.y - 36, ev.name, col, 17, 1.1);
+        fx.push({ kind: 'ring', x: ev.x, y: ev.y - 4, r: ev.star3 ? 46 : 30, life: 0.45, max: 0.45, color: col, fill: true, thin: !ev.star3 });
+        sparks(ev.x, ev.y - 10, ev.star3 ? 16 : 8, col, 90, 3, 0.5);
         break;
+      }
       case 'zone': play(ev.kind === 'storm' ? 'zap' : 'fire'); break;
       case 'snipe':
         if (!ev.thin) play('crit'); else play('shoot');
@@ -2984,6 +3026,7 @@ function updateFx(dt) {
   for (const t of texts) { t.life -= dt; t.y += t.vy * dt; t.vy *= 0.94; }
   for (let i = texts.length - 1; i >= 0; i--) if (texts[i].life <= 0) texts.splice(i, 1);
   shake = Math.max(0, shake - dt * 40);
+  for (const [uid, tg] of skillTags) { tg.t -= dt; if (tg.t <= 0) skillTags.delete(uid); }
   wallFlash = Math.max(0, wallFlash - dt);
   killPulse = Math.max(0, killPulse - dt * 4);
   uiTime += dt;
@@ -3469,6 +3512,25 @@ function drawAttackFx(u, x, y, pose) {
   F.alpha(1);
 }
 
+// 스킬 이름표: 유닛 머리 위 작은 말풍선. 처음에 살짝 튀어오르고 끝에 흐려진다
+function drawSkillTag(tg, x, y) {
+  const age = tg.max - tg.t;
+  const a = Math.min(1, tg.t / 0.3);
+  const s = 1 + 0.35 * Math.max(0, 1 - age / 0.15);
+  const ty = y - 58 - Math.min(age, 0.2) * 30;
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.translate(x, ty); ctx.scale(s, s);
+  ctx.font = `700 ${tg.star3 ? 14 : 12}px ${FONT}`;
+  const w = ctx.measureText(tg.name).width + 14, h = tg.star3 ? 20 : 18;
+  ctx.fillStyle = 'rgba(12,14,20,0.85)'; rr(-w / 2, -h / 2, w, h, h / 2); ctx.fill();
+  ctx.strokeStyle = tg.color; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = tg.color; ctx.beginPath(); ctx.moveTo(-4, h / 2); ctx.lineTo(4, h / 2); ctx.lineTo(0, h / 2 + 5); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(tg.name, 0, 1);
+  ctx.restore();
+}
+
 // 아군·적을 y 순서로 그려서 앞뒤가 자연스럽게 겹치게 한다 (2.5D 느낌)
 function drawActors() {
   const list = [];
@@ -3495,6 +3557,8 @@ function drawActors() {
         if (pose.cast >= 0) drawAttackFx(u, px, py, { k: -1, cast: pose.cast });
         drawUnitToken(u.key, u.star, px, py, { hp: u.hp / u.maxHp, mana: u.active ? u.mana / u.manaMax : null, items: u.items, shield: u.shield, bob, sel, flash: hurt, r: F });
         drawAttackFx(u, px, py, { k: pose.k, cast: -1 });
+        const tg = skillTags.get(u.uid);
+        if (tg) drawSkillTag(tg, px, py);
         if (u.invuln > 0) { F.alpha(0.6 + 0.4 * Math.sin(uiTime * 20)); F.ellipseStroke(u.x, u.y - 6, 28, 28, 3, '#fff7a0'); F.alpha(1); }
         if (u.buffT > 0) { F.alpha(0.5); F.ellipseStroke(u.x, u.y + 15, 21, 8, 2, '#ffcf5a'); F.alpha(1); }
       } else {
@@ -3664,6 +3728,7 @@ function enemyTags(key) {
   if (d.aoeResist) tags.push('광역 저항');
   if (d.ranged) tags.push('원거리');
   if (d.speed >= 90) tags.push('빠름');
+  if (d.rusher) tags.push('돌격');
   if (d.summon) tags.push('소환');
   return tags;
 }
@@ -3906,6 +3971,7 @@ function enemyInfoLines(e) {
   if (d.dodge) notes.push(`회피 ${Math.round(d.dodge * 100)}% → 범위·장판 공격이 유리`);
   if (d.deathBurst) notes.push(`죽을 때 폭발해 주변 아군에게 피해 → 원거리로 처리`);
   if (d.summon) notes.push(`${ENEMIES[d.summon.kind].name} ${d.summon.count}마리를 ${d.summon.cd}초마다 소환 → 먼저 처치`);
+  if (d.rusher) notes.push('돌격: 아군을 무시하고 성벽으로 달림. 앞줄로 길을 막으면 막은 유닛을 공격');
   if (d.priority) notes.push('암살자가 우선으로 노림');
   if (e.affix) notes.push(`${ELITE_AFFIX[e.affix].name}: ${ELITE_AFFIX[e.affix].desc}`);
   if (e.curse) notes.push(`저주: 받는 피해 +${Math.round(e.curse.amp * 100)}%`);
