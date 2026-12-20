@@ -175,6 +175,9 @@ const UNITS = {
     hp: 520, atk: 55, as: 0.6, range: 210, ms: 65, attack: 'heal', healRadius: 90 },
   dragonlord:  { name: '용왕', short: '왕', cost: 4, traits: ['dragon', 'mage'], role: 'ranged',
     hp: 720, atk: 70, as: 0.6, range: 280, ms: 60, attack: 'bolt', radius: 60 },
+  // ----- 지휘관 '용사' 전용 (상점에 안 나옴, 시너지 수에 안 들어감, 출전 1칸 차지. traits는 그림용) -----
+  hero:        { name: '용사', short: '용', cost: 0, traits: ['kingdom', 'warrior'], noTrait: true, commander: true, role: 'melee',
+    hp: 950, atk: 58, as: 0.9, range: 38, ms: 95, attack: 'cleave', radius: 48 },
 };
 
 // 공중 유닛에게 근접 유닛이 주는 피해 배율
@@ -183,6 +186,8 @@ const MELEE_VS_AIR = 0.5;
 const ANTI_AIR = 0.5;
 // 근접 견제: 적에게 붙잡힌(물리는) 원거리·지원 유닛은 공격 속도가 이만큼으로 떨어진다 → 앞줄이 필요
 const PINNED = { rate: 0.5, dur: 0.3 };
+// 은신: 순간이동한 암살자는 dur초 동안 range 안의 적에게만 어그로가 끌린다
+const SNEAK = { range: 55, dur: 4 };
 
 // 마나: 공격 1번에 +8, 체력 100%만큼 맞으면 +50 (롤체식). 가득 차면 자동 발동.
 const MANA = { perAttack: 8, perHeal: 20, takenFull: 50 };
@@ -306,6 +311,9 @@ const SKILLS = {
   dragonlord: { name: '용의 숨결', type: 'active', kind: 'cone', mana: 110, v: { dmg: [300, 550, 1000], r: [260, 260, 280] },
     desc: v => `거대한 부채꼴 불길 (${v.dmg} 피해)`, scale: ['피해', 'dmg', String],
     star3: { name: '종말의 불꽃', desc: '불길이 지나간 자리에 5초간 큰 불 장판' } },
+  hero: { name: '용사의 도약', type: 'active', kind: 'leap', mana: 90, v: { dmg: [220, 220, 220] },
+    desc: v => `적에게 뛰어들어 주변에 ${v.dmg}+ 피해 + 1초 기절 (웨이브마다 강해짐)`, scale: ['피해', 'dmg', String],
+    star3: { name: '-', desc: '-' } },
 };
 
 // 스킬 수치를 성급에 맞춰 꺼낸다
@@ -420,6 +428,19 @@ const RELICS = {
   taunt:   { name: '도발의 방패', short: '방', color: '#9aa4b5', desc: '이 유닛도 도발 사용, 체력 +250' },
   rage:    { name: '광폭의 피', short: '피', color: '#ff6a3d', desc: '체력 50% 이하일 때 공속 +70%' },
 };
+
+// 지휘관: 게임 시작 전에 1명 고르고 판 내내 유지. 빌드 방향을 '유혹'하되 강제하지 않는다.
+const COMMANDERS = {
+  arcanist: { name: '대마법사 엘루나', color: '#7fb0ff', icon: '마',
+    lines: ['마법사 특성 수 +1', '마법사의 기본 공격이 마나 체인으로 3번 더 튄다 (튈 때마다 50%)', '모든 유닛 시작 마나 +15'] },
+  general: { name: '철벽 장군 발드릭', color: '#d0a060', icon: '장',
+    lines: ['기사·전사 체력 +35%, 공격력 +35%', '탱커가 도발할 때 주변 아군에게 체력 20% 보호막', '약한 근접 빌드를 살리는 지휘관'] },
+  merchant: { name: '상인 길드장 모라', color: '#ffd34d', icon: '상',
+    lines: ['이자 상한 +3 (80골드까지 이자)', '매 웨이브 첫 새로고침 무료', '시작 골드 +3, 웨이브 수입 +1'] },
+  hero: { name: '용사 아렌', color: '#ff7a5a', icon: '용',
+    lines: ['직접 싸우는 지휘관: 출전 1칸을 쓰고, 팔 수 없음', '웨이브마다 체력·공격력 +5%', '시작할 때 유물 1개를 들고 온다'] },
+};
+const HERO_GROWTH = 0.05;
 
 // ===== render.js =====
 // 전장 그리기용 렌더러. 같은 함수 이름으로 두 가지 구현을 제공한다.
@@ -1046,7 +1067,7 @@ function cellCenter(col, row) {
 const isMeleeRole = def => def.role === 'tank' || def.role === 'melee';
 
 class Game {
-  constructor(seed = Date.now() % 100000) {
+  constructor(seed = Date.now() % 100000, commander = null) {
     this.rng = makeRng(seed);
     this.gold = ECONOMY.startGold;
     this.baseMaxHp = ECONOMY.baseHp;
@@ -1074,14 +1095,39 @@ class Game {
     this.waveKills = 0;
     this.baseHits = 0;
     this.lastSettle = null;
+    this.commander = null;
+    this.freeRerolls = 0;
     this.bonus = this.computeBonuses();
     this.rollShop();
+    if (commander) this.setCommander(commander);
   }
+
+  // ---------- 지휘관 ----------
+  // 첫 전투 전에만 고를 수 있다. 판 내내 유지.
+  setCommander(key) {
+    if (!COMMANDERS[key] || this.commander || this.wave !== 1 || this.phase !== 'prep') return false;
+    this.commander = key;
+    if (key === 'merchant') { this.gold += 3; this.freeRerolls = 1; }
+    if (key === 'hero') {
+      const hero = { uid: this.nextUid++, key: 'hero', star: 1, items: [], hero: true, stats: { dmg: 0, taken: 0, heal: 0 } };
+      hero.col = FIELD.cols - 1; hero.row = Math.floor(FIELD.rows / 2);
+      const occ = this.unitAtCell(hero.col, hero.row);
+      if (occ) { const c = this.freeCell(); hero.col = c.col; hero.row = c.row; }
+      this.board.push(hero);
+      const rk = Object.keys(RELICS);
+      this.addRelic(rk[Math.floor(this.rng() * rk.length)]);
+    }
+    this.bonus = this.computeBonuses();
+    this.events.push({ type: 'commander', key });
+    return true;
+  }
+  // 출전 인원에 세는 유닛 수 (용사도 1칸 차지)
+  unitCount() { return this.board.length; }
 
   get over() { return this.phase === 'win' || this.phase === 'lose'; }
   hasAug(key) { return this.augments.some(a => a.key === key); }
-  rerollCost() { return this.hasAug('thrift') ? 1 : ECONOMY.reroll; }
-  interestMax() { return ECONOMY.interestMax + (this.hasAug('banker') ? 3 : 0); }
+  rerollCost() { return this.freeRerolls > 0 ? 0 : this.hasAug('thrift') ? 1 : ECONOMY.reroll; }
+  interestMax() { return ECONOMY.interestMax + (this.hasAug('banker') ? 3 : 0) + (this.commander === 'merchant' ? 3 : 0); }
   interest() { return Math.min(Math.floor(this.gold / ECONOMY.interestPer), this.interestMax()); }
 
   // ---------- 상점과 경제 ----------
@@ -1106,7 +1152,9 @@ class Game {
   reroll() {
     if (this.over || this.phase === 'augment') return false;
     if (this.gold < this.rerollCost()) return false;
+    const free = this.freeRerolls > 0;
     this.gold -= this.rerollCost();
+    if (free) this.freeRerolls--;
     this.rollShop();
     return true;
   }
@@ -1132,7 +1180,7 @@ class Game {
     const slot = this.bench.indexOf(null);
     const battle = this.phase === 'battle';
     // 전투 중에는 합성하지 않으므로 대기석에 빈칸이 있어야 산다 (출전 자리가 남으면 바로 투입)
-    const canDeploy = battle && this.board.length < this.pop && this.freeCell();
+    const canDeploy = battle && this.unitCount() < this.pop && this.freeCell();
     if (slot < 0 && (battle ? !canDeploy : !this.wouldMerge(key))) return false;
     this.gold -= cost;
     this.shop[i] = null;
@@ -1196,7 +1244,7 @@ class Game {
   sell(uid) {
     if (this.over || this.phase === 'augment') return false;
     const u = this.findUnit(uid);
-    if (!u) return false;
+    if (!u || u.hero) return false;
     this.gold += this.sellValue(u);
     for (const it of u.items) this.addRelic(it);
     this.removeUnit(uid);
@@ -1222,6 +1270,7 @@ class Game {
     const battle = this.phase === 'battle';
 
     if (target.type === 'bench') {
+      if (u.hero) return false;   // 용사는 항상 전장에
       const other = this.bench[target.i];
       if (onBoard) {
         if (other) {
@@ -1251,12 +1300,12 @@ class Game {
       } else {
         const from = this.bench.indexOf(u);
         if (other) {
-          if (battle) return false;
+          if (battle || other.hero) return false;
           this.board.splice(this.board.indexOf(other), 1);
           this.clearFighter(other);
           this.bench[from] = other;
         } else {
-          if (this.board.length >= this.pop) return false;
+          if (this.unitCount() >= this.pop) return false;
           this.bench[from] = null;
         }
         u.col = col; u.row = row;
@@ -1329,11 +1378,12 @@ class Game {
     for (const t of Object.keys(TRAITS)) counts[t] = 0;
     const seen = new Set();
     for (const u of this.board) {
-      if (seen.has(u.key)) continue;
+      if (seen.has(u.key) || UNITS[u.key].noTrait) continue;
       seen.add(u.key);
       for (const t of UNITS[u.key].traits) counts[t]++;
     }
     for (const a of this.augments) if (a.key === 'emblem') counts[a.trait]++;
+    if (this.commander === 'arcanist') counts.mage++;
     return counts;
   }
 
@@ -1403,6 +1453,7 @@ class Game {
     u.undyingUsed = false;
     u.orcStacks = 0;
     u.frenzyStacks = 0;
+    u.sneakT = 0;
     u.buffT = 0; u.buffAs = 0; u.buffAtk = 0;
     u.whirlT = 0; u.whirlTick = 0;
     this.applyStats(u, true);
@@ -1414,17 +1465,20 @@ class Game {
     const m = ECONOMY.starMult[u.star - 1];
     const b = this.bonus;
     const it = u.items || [];
-    const has = t => def.traits.includes(t);
+    const has = t => !def.noTrait && def.traits.includes(t);
     const melee = isMeleeRole(def);
     const ranged = def.role === 'ranged';
     const sk = SKILLS[u.key];
     const sv = skillVals(u.key, u.star);
+    const grow = u.hero ? 1 + HERO_GROWTH * (this.wave - 1) : 1;   // 용사: 웨이브마다 성장
+    if (u.hero) sv.dmg *= grow;
+    const gen = this.commander === 'general' && (has('knight') || has('warrior'));
     u.skill = sk;
     u.sv = sv;
     u.active = sk.type === 'active';
     u.manaMax = sk.mana || 100;
 
-    let maxHp = def.hp * m;
+    let maxHp = def.hp * m * grow * (gen ? 1.35 : 1);
     if (has('kingdom')) maxHp *= 1 + b.kingdomHp;
     if (def.role === 'tank' && this.hasAug('titan')) maxHp *= 1.6;
     if (u.key === 'ogre' && u.star === 3) maxHp *= 1.5;
@@ -1433,7 +1487,7 @@ class Game {
     u.maxHp = maxHp;
     u.hp = fullHeal ? maxHp : maxHp * ratio;
 
-    let atk = def.atk * m;
+    let atk = def.atk * m * grow * (gen ? 1.35 : 1);
     if (has('warrior')) atk *= 1 + b.warriorAtk;
     if (has('artillery')) atk *= 1 + b.artAtk;
     atk *= 1 + 0.4 * count(it, 'sword');
@@ -1452,7 +1506,7 @@ class Game {
     u.reduce = Math.min(0.75, (has('knight') ? b.knightReduce : 0) + (has('kingdom') ? b.kingdomReduce : 0)
       + 0.25 * count(it, 'armor') + (u.key === 'shield' ? sv.reduce : 0));
     u.lifesteal = (has('warrior') ? b.warriorLs : 0) + (has('orc') ? b.orcLs : 0) + (this.hasAug('bloodlust') ? 0.12 : 0) + 0.25 * count(it, 'scythe');
-    u.manaStart = Math.min(u.manaMax * 0.9, (this.hasAug('manaflow') ? 40 : 0) + 50 * count(it, 'crystal') + (has('dragon') ? b.dragonMana : 0));
+    u.manaStart = Math.min(u.manaMax * 0.9, (this.commander === 'arcanist' ? 15 : 0) + (this.hasAug('manaflow') ? 40 : 0) + 50 * count(it, 'crystal') + (has('dragon') ? b.dragonMana : 0));
     u.manaGain = (has('mage') ? b.mageMana : 1) * (this.hasAug('manaflow') ? 1.4 : 1) * (1 + 0.5 * count(it, 'crystal'));
     u.skillAmp = b.skillAmp;
     u.isDwarf = has('dwarf');
@@ -1471,6 +1525,8 @@ class Game {
     u.tauntShield = has('knight') && b.knightShield;
     u.multishot = def.attack === 'arrow' && has('archer') && this.hasAug('multishot');
     u.melee = melee;
+    u.arcane = this.commander === 'arcanist' && has('mage');   // 대마법사: 마법사 기본 공격이 마나 체인
+    u.genAura = this.commander === 'general';
     u.owner = u;
   }
 
@@ -1610,6 +1666,7 @@ class Game {
       let rate = u.haste * (u.rage && u.hp < u.maxHp * 0.5 ? 1 + 0.7 * u.rage : 1);
       if (u.key === 'berserker' && u.hp < u.maxHp * 0.5) rate *= 1 + u.sv.as;
       if (u.frenzyStacks) rate *= 1 + 0.06 * u.frenzyStacks;
+      if (u.sneakT > 0) u.sneakT -= dt;
       if (u.pinnedT > 0) { u.pinnedT -= dt; if (def.role === 'ranged' || def.role === 'support') rate *= PINNED.rate; }
       if (u.buffT > 0) { u.buffT -= dt; rate *= 1 + u.buffAs; if (u.buffT <= 0) { u.buffAs = 0; u.buffAtk = 0; } }
       u.cd -= dt * rate;
@@ -1641,6 +1698,7 @@ class Game {
             for (const e of near) e.taunt = { by: u, t: TAUNT.dur };
             u.tauntCd = TAUNT.cd * u.tauntCdMult;
             if (u.tauntShield) u.shield = Math.max(u.shield, u.maxHp * 0.15);
+            if (u.genAura) for (const f of fighters) if (f !== u && dist2(f, u) <= 150 * 150) f.shield = Math.max(f.shield, f.maxHp * 0.2);
             this.events.push({ type: 'taunt', x: u.x, y: u.y, r: u.tauntR });
           } else u.tauntCd = 0.4;
         }
@@ -1955,6 +2013,28 @@ class Game {
         break;
       }
     }
+    if (u.arcane) this.arcaneChain(u, t);
+  }
+
+  // 대마법사 지휘관: 마법사의 기본 공격이 주변 적에게 3번 더 튄다 (튈 때마다 50%)
+  arcaneChain(u, t) {
+    const hit = new Set([t]);
+    const pts = [{ x: t.x, y: t.y }];
+    let cur = t;
+    for (let i = 0; i < 3; i++) {
+      let next = null, bd = 150 * 150;
+      for (const e of this.enemies) {
+        if (!e.alive || hit.has(e)) continue;
+        const dd = dist2(cur, e);
+        if (dd < bd) { bd = dd; next = e; }
+      }
+      if (!next) break;
+      hit.add(next);
+      pts.push({ x: next.x, y: next.y });
+      this.damage(next, u.atk * 0.5, u, true, true);
+      cur = next;
+    }
+    if (pts.length > 1) this.events.push({ type: 'lightning', pts, small: true, color: '#7fd0ff' });
   }
 
   // 유닛 고유 스킬 발동 (마나 가득). 3성이면 강화판. 스킬 피해는 용인족 시너지로 증폭.
@@ -1965,6 +2045,7 @@ class Game {
     const area = u.areaMult || 1;
     const amp = u.skillAmp || 1;
     const sd = x => x * amp;
+    const ox = u.x, oy = u.y;
     const randomEnemies = (n, except) => this.enemies.filter(e => e.alive && e !== except).sort(() => this.rng() - 0.5).slice(0, n);
     switch (sk.kind) {
       case 'guard': {
@@ -2248,6 +2329,8 @@ class Game {
         break;
       }
     }
+    // 순간이동한 암살자는 잠시 '은신': 아주 가까운 적만 어그로가 끌린다 (적 후방에서 다굴 맞고 바로 죽던 문제)
+    if (u.assassin && dist2(u, { x: ox, y: oy }) > 60 * 60) u.sneakT = SNEAK.dur;
   }
 
   addZone(z) {
@@ -2434,6 +2517,7 @@ class Game {
         for (const f of fighters) {
           if (!f.alive) continue;
           const d = dist2(e, f);
+          if (f.sneakT > 0 && d > SNEAK.range * SNEAK.range) continue;   // 은신 중인 암살자는 바로 옆 적만 노림
           if (d < nd) { nd = d; near = f; }
         }
         nd = Math.sqrt(nd);
@@ -2601,7 +2685,7 @@ class Game {
       wave: this.wave,
       kills: this.waveKills,
       baseHits: this.baseHits,
-      base: ECONOMY.waveIncome,
+      base: ECONOMY.waveIncome + (this.commander === 'merchant' ? 1 : 0),
       interest: this.interest(),
       kingdom: this.bonus.kingdomGold,
       boss: w.boss ? ECONOMY.bossBonus : 0,
@@ -2627,6 +2711,7 @@ class Game {
       return;
     }
     this.wave++;
+    if (this.commander === 'merchant') this.freeRerolls = 1;
     this.rollShop();
     if (ECONOMY.augmentWaves.includes(this.wave - 1)) {
       this.augOffer = this.makeAugOffer();
@@ -2670,6 +2755,7 @@ const UIR = createCanvasRenderer(ctx);       // UI 위에 유닛 아이콘 그�
 const FX_MAX = F.kind === 'webgl' ? 800 : 300; // 이펙트 개수 상한 (WebGL은 더 많이 그려도 부드러움)
 
 let game = new Game(params.has('seed') ? +params.get('seed') : undefined);
+let noCmd = params.has('nocmd');
 let speed = 1;
 let paused = false;
 let showStats = true;
@@ -2714,6 +2800,11 @@ const relicRect = i => ({ x: UI.relic.x + i * (UI.relic.size + UI.relic.gap), y:
 const shopRect = i => ({ x: UI.shop.x + i * (UI.shop.w + UI.shop.gap), y: UI.shop.y, w: UI.shop.w, h: UI.shop.h });
 const shopArea = { x: UI.shop.x, y: UI.shop.y, w: 5 * (UI.shop.w + UI.shop.gap), h: UI.shop.h };
 const augRect = i => ({ x: W / 2 - 480 + i * 330, y: 230, w: 300, h: 230 });
+const CMD_KEYS = Object.keys(COMMANDERS);
+const cmdRect = i => ({ x: W / 2 - 470 + i * 237, y: 200, w: 225, h: 270 });
+const cmdChip = { x: 8, y: 64, w: 164, h: 26 };
+// 새 판은 지휘관 고르기부터 (?nocmd 로 건너뛰기)
+const pickingCmd = () => !game.commander && !noCmd && game.wave === 1 && game.phase === 'prep' && !game.over;
 const statTabRect = i => ({ x: UI.stats.x + 8 + i * 82, y: UI.stats.y + 6, w: 78, h: 22 });
 const inRect = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 let restartRect = { x: W / 2 - 110, y: 520, w: 220, h: 56 };
@@ -2780,6 +2871,10 @@ canvas.addEventListener('pointerdown', e => {
   }
   if (game.phase === 'augment') {
     for (let i = 0; i < 3; i++) if (inRect(p, augRect(i))) { pickAugment(i); return; }
+    return;
+  }
+  if (pickingCmd()) {
+    for (let i = 0; i < CMD_KEYS.length; i++) if (inRect(p, cmdRect(i))) { pickCommander(i); return; }
     return;
   }
   if (settlePanel) settlePanel = null;
@@ -2864,6 +2959,7 @@ canvas.addEventListener('pointerup', e => {
   if (!u) return;
   if (inRect(p, shopArea)) {
     const v = game.sellValue(u);
+    if (u.hero) { pop(p.x, p.y - 20, '용사는 팔 수 없어요', '#ff8080'); play('error'); return; }
     if (game.sell(d.uid)) pop(p.x, p.y - 20, `+${v}골드`, '#ffd34d');
     return;
   }
@@ -2887,6 +2983,7 @@ canvas.addEventListener('pointerup', e => {
 window.addEventListener('keydown', e => {
   initAudio();
   if (game.phase === 'augment' && ['Digit1', 'Digit2', 'Digit3'].includes(e.code)) { pickAugment(+e.code.slice(-1) - 1); return; }
+  if (pickingCmd()) { if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) pickCommander(+e.code.slice(-1) - 1); return; }
   if (e.code === 'Space') { e.preventDefault(); tryStart(); }
   if (e.code === 'KeyD') doReroll();
   if (e.code === 'KeyF') cycleSpeed();
@@ -2911,6 +3008,14 @@ function buy(i) {
   const r = shopRect(i);
   if (game.gold < UNITS[key].cost) { pop(r.x + r.w / 2, r.y, '골드 부족', '#ff8080'); play('error'); return; }
   if (!game.buy(i)) { pop(r.x + r.w / 2, r.y, '대기석이 꽉 찼어요', '#ff8080'); play('error'); }
+}
+
+function pickCommander(i) {
+  const key = CMD_KEYS[i];
+  if (!key || !game.setCommander(key)) return;
+  play('horn');
+  const c = COMMANDERS[key];
+  banner = { text: c.name, sub: key === 'hero' ? '용사가 전장에 섰습니다' : '이번 판의 지휘관', t: 2 };
 }
 
 function pickAugment(i) {
@@ -3426,6 +3531,7 @@ function unitSprite(key, flash = false) {
   const rows = UNIT_TPL[JOB_TPL[job]].map(r => [...r]);
   for (const [y, x, ch] of FACTION_ADD[fac] || []) if (rows[y] && (rows[y][x] === '.' || 'sh'.includes(rows[y][x]) || fac === 'dwarf')) rows[y][x] = ch;
   const pal = { ...FACTION_PAL[fac], w: '#d8dce6', x: '#8a5a2a', c: TRAITS[job].color, g: '#fff4b0' };
+  if (def.commander) Object.assign(pal, { a: '#e8b830', d: '#9a6a10', h: '#f4e4b0', c: '#ff5a3a', w: '#fff2c0' });   // 용사: 금빛 갑옷
   const spr = buildSprite(rows.map(r => r.join('')), pal, flash);
   spriteCache.set(id, spr);
   return spr;
@@ -3546,6 +3652,7 @@ function draw() {
   drawBanner();
   drawSettle();
   drawAugment();
+  drawCommanderPick();
   drawTooltip();
   drawEnd();
   drawFps();
@@ -3752,7 +3859,7 @@ function drawActors() {
         const hurt = u.hurtT !== undefined && game.time - u.hurtT < 0.08;
         const px = u.x + pose.dx, py = u.y + pose.dy;
         if (pose.cast >= 0) drawAttackFx(u, px, py, { k: -1, cast: pose.cast });
-        drawUnitToken(u.key, u.star, px, py, { hp: u.hp / u.maxHp, mana: u.active ? u.mana / u.manaMax : null, items: u.items, shield: u.shield, bob, sel, flash: hurt, r: F });
+        drawUnitToken(u.key, u.star, px, py, { alpha: u.sneakT > 0 ? 0.5 : 1, hp: u.hp / u.maxHp, mana: u.active ? u.mana / u.manaMax : null, items: u.items, shield: u.shield, bob, sel, flash: hurt, r: F });
         drawAttackFx(u, px, py, { k: pose.k, cast: -1 });
         const tg = skillTags.get(u.uid);
         if (tg) drawSkillTag(tg, px, py);
@@ -4018,18 +4125,28 @@ function drawTopBar() {
 
 function drawSynergies() {
   ctx.fillStyle = '#1a1c22'; ctx.fillRect(0, 58, FIELD.baseX - 16, FIELD.bottom - 58);
-  text('시너지', 14, 80, { size: 15, weight: 700, color: '#ccc' });
-  text('클릭하면 강조', 172, 80, { size: 10, align: 'right', color: '#666' });
+  let y0 = 0;
+  if (game.commander) {
+    const c = COMMANDERS[game.commander];
+    ctx.fillStyle = inRect(mouse, cmdChip) ? 'rgba(255,226,138,0.18)' : 'rgba(255,226,138,0.08)';
+    rr(cmdChip.x, cmdChip.y, cmdChip.w, cmdChip.h, 6); ctx.fill();
+    ctx.fillStyle = c.color; ctx.beginPath(); ctx.arc(cmdChip.x + 13, cmdChip.y + 13, 9, 0, Math.PI * 2); ctx.fill();
+    text(c.icon, cmdChip.x + 13, cmdChip.y + 17.5, { size: 11, align: 'center', color: '#1a1410', weight: 700 });
+    text(c.name, cmdChip.x + 28, cmdChip.y + 17.5, { size: 12.5, weight: 700, color: '#ffe28a' });
+    y0 = 30;
+  }
+  text('시너지', 14, 80 + y0, { size: 15, weight: 700, color: '#ccc' });
+  text('클릭하면 강조', 172, 80 + y0, { size: 10, align: 'right', color: '#666' });
   const { counts, levels } = game.traitLevels();
   // 출전 중인 특성만 보여준다 (활성 → 개수 순)
   const order = Object.keys(TRAITS).filter(t => counts[t] > 0).sort((a, b) => (levels[b] - levels[a]) || (counts[b] - counts[a]));
   synergyRects = [];
   if (!order.length) {
-    text('유닛을 배치하면', 14, 110, { size: 12, color: '#777' });
-    text('시너지가 여기에 표시', 14, 128, { size: 12, color: '#777' });
+    text('유닛을 배치하면', 14, 110 + y0, { size: 12, color: '#777' });
+    text('시너지가 여기에 표시', 14, 128 + y0, { size: 12, color: '#777' });
   }
-  const h = order.length > 9 ? 34 : 44;
-  let y = 90;
+  const h = order.length > 8 ? 32 : 44;
+  let y = 90 + y0;
   for (const t of order) {
     const def = TRAITS[t], c = counts[t], lv = levels[t];
     const next = def.counts.find(n => n > c) ?? def.counts.at(-1);
@@ -4163,8 +4280,8 @@ function unitInfoLines(t) {
   };
   const lines = [{ unit: key, right: [
     { s: `${d.name}`, b: true, size: 14, c: '#ffe28a' },
-    { s: `${'★'.repeat(star)}  ${d.cost}골드 · ${ROLE_NAME[d.role]}`, c: star === 3 ? '#ff9de2' : '#ffe066' },
-    { s: d.traits.map(tr => TRAITS[tr].name).join(' · '), c: TRAITS[d.traits[0]].color, b: true },
+    { s: d.commander ? `지휘관 · ${ROLE_NAME[d.role]} · 웨이브 ${game.wave} 성장` : `${'★'.repeat(star)}  ${d.cost}골드 · ${ROLE_NAME[d.role]}`, c: star === 3 ? '#ff9de2' : '#ffe066' },
+    d.noTrait ? { s: '지휘관 (시너지 없음, 웨이브마다 성장)', c: '#ffe28a', b: true } : { s: d.traits.map(tr => TRAITS[tr].name).join(' · '), c: TRAITS[d.traits[0]].color, b: true },
   ] }];
   if (live) {
     lines.push({ bar: true, v: u.hp / u.maxHp, color: '#4caf50', s: u.alive ? `체력 ${Math.ceil(u.hp)} / ${Math.round(u.maxHp)}` : '쓰러짐' });
@@ -4484,6 +4601,28 @@ function drawSettle() {
   ctx.globalAlpha = 1;
 }
 
+function drawCommanderPick() {
+  if (!pickingCmd()) return;
+  ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.fillRect(0, 0, W, H);
+  outlined('지휘관 선택', W / 2, 130, { size: 40, color: '#ffe28a' });
+  outlined('이번 판 내내 함께하는 지휘관입니다. 한 명을 고르세요 (키보드 1~4)', W / 2, 170, { size: 16, color: '#ccc' });
+  CMD_KEYS.forEach((k, i) => {
+    const c = COMMANDERS[k], r = cmdRect(i);
+    const hov = inRect(mouse, r);
+    const g = ctx.createLinearGradient(0, r.y, 0, r.y + r.h);
+    g.addColorStop(0, hov ? '#4a3c22' : '#30281a'); g.addColorStop(1, '#17161c');
+    ctx.fillStyle = g; rr(r.x, r.y, r.w, r.h, 14); ctx.fill();
+    ctx.strokeStyle = hov ? c.color : '#7a6a48'; ctx.lineWidth = hov ? 4 : 2; ctx.stroke();
+    outlined(`${i + 1}`, r.x + 20, r.y + 24, { size: 16, color: '#b8a070' });
+    ctx.fillStyle = c.color; ctx.beginPath(); ctx.arc(r.x + r.w / 2, r.y + 52, 26, 0, Math.PI * 2); ctx.fill();
+    outlined(c.icon, r.x + r.w / 2, r.y + 61, { size: 24, color: '#1a1410' });
+    outlined(c.name, r.x + r.w / 2, r.y + 108, { size: 19, color: '#fff' });
+    let ly = r.y + 140;
+    c.lines.forEach(line => wrap(line, r.w - 30, 14).forEach(l => { text(l, r.x + r.w / 2, ly, { size: 14, align: 'center', color: '#eadfc8' }); ly += 20; }) || (ly += 6));
+  });
+  outlined('정식판에서는 지휘관을 해금하고 키우는 요소가 들어갈 예정', W / 2, 510, { size: 13, color: '#888' });
+}
+
 function drawAugment() {
   if (game.phase !== 'augment' || !game.augOffer) return;
   ctx.fillStyle = 'rgba(0,0,0,0.72)'; ctx.fillRect(0, 0, W, H);
@@ -4518,6 +4657,7 @@ function wrap(str, maxW, size = 16) {
 }
 
 function tooltipLines(p) {
+  if (game.commander && inRect(p, cmdChip)) { const c = COMMANDERS[game.commander]; return [`지휘관: ${c.name}`, ...c.lines]; }
   for (let i = 0; i < game.relics.length; i++) {
     if (inRect(p, relicRect(i))) { const d = RELICS[game.relics[i]]; return [d.name, d.desc, '유닛에 끌어다 놓아 장착 (유닛당 3개)']; }
   }
@@ -4540,7 +4680,7 @@ function synergyLines(t) {
     ...def.counts.map((c, i) => ({ s: `${c}명: ${def.desc[i]}`, c: levels[t] > i ? '#bfe3a5' : '#999' })),
     { s: '─ 유닛 ─', c: '#777' },
   ];
-  const members = Object.entries(UNITS).filter(([, u]) => u.traits.includes(t)).sort((a, b) => a[1].cost - b[1].cost);
+  const members = Object.entries(UNITS).filter(([, u]) => !u.noTrait && u.traits.includes(t)).sort((a, b) => a[1].cost - b[1].cost);
   for (const [k, u] of members) {
     if (onBoard.has(k)) lines.push({ s: `✔ ${u.name} (${u.cost}골드)  ← 출전 중`, c: '#7dff9a', b: true });
     else if (owned.has(k)) lines.push({ s: `· ${u.name} (${u.cost}골드)  대기석에 있음`, c: '#ffd38a' });
