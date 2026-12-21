@@ -45,7 +45,7 @@ const ECONOMY = {
   startGold: 10,
   waveIncome: 5,
   interestPer: 10,
-  interestMax: 5,            // 50골드 모으면 이자 +5
+  interestMax: 6,            // v7: 60골드 모으면 이자 +6 (저축 매력 ↑)
   bossBonus: 5,
   reroll: 2,
   shopSize: 5,
@@ -54,45 +54,58 @@ const ECONOMY = {
   maxItems: 3,
   baseHp: 100,
   startPop: 3,
-  popUpAfterWave: [2, 4, 7, 10, 13, 16], // 최대 9명
+  maxPop: 9,
+  // v7: 출전 인원은 골드로 산다(롤체식 레벨업). 공짜로 늘어나는 건 이 웨이브 뒤에만.
+  popUpAfterWave: [5, 10],
+  levelCost: [4, 6, 8, 10, 12, 14],   // 3→4명 4골드, 4→5명 6골드 … 8→9명 14골드
   augmentWaves: [3, 6, 9, 12, 15],
   starMult: [1, 1.8, 3.2],
   sellMult: [1, 3, 9],
-  shopOdds: [
-    { upTo: 3, odds: [0.75, 0.25, 0, 0] },
-    { upTo: 7, odds: [0.5, 0.38, 0.12, 0] },
-    { upTo: 11, odds: [0.32, 0.38, 0.25, 0.05] },
-    { upTo: 15, odds: [0.22, 0.33, 0.33, 0.12] },
-    { upTo: 99, odds: [0.15, 0.27, 0.38, 0.2] },
-  ],
+  // v7: 상점 확률은 웨이브가 아니라 출전 인원(레벨)에 따라. 인원을 사면 비싼 유닛이 잘 나온다.
+  shopOddsByPop: {
+    3: [0.75, 0.25, 0, 0],
+    4: [0.6, 0.35, 0.05, 0],
+    5: [0.45, 0.38, 0.17, 0],
+    6: [0.3, 0.38, 0.27, 0.05],
+    7: [0.22, 0.33, 0.33, 0.12],
+    8: [0.16, 0.28, 0.38, 0.18],
+    9: [0.12, 0.24, 0.38, 0.26],
+  },
+  star3Relic: true,            // v7: 3성 달성하면 유물 1개
 };
+
+// v7 물량: 잔챙이 적은 마리 수를 늘리고 한 마리는 약하게 (총 체력은 비슷). '몰려오는 벽'이 녹는 그림.
+// count: 1웨이브 start배에서 웨이브마다 +perWave, 최대 max배. spill: 한 방에 죽이고 남은 피해가 옆 적에게 넘어가는 비율
+const HORDE = { kinds: ['skeleton', 'bat', 'zombie', 'ghoul'], start: 1.5, perWave: 0.2, max: 2.5, hp: 0.4, dps: 0.45, cap: 420, spill: 0.8, spillRange: 45 };
+// v7 처치 콤보: window초 안에 연달아 잡으면 콤보가 이어짐. 웨이브 최고 콤보가 tiers를 넘을 때마다 +1골드
+const COMBO = { window: 1.0, tiers: [40, 80, 140] };
 
 // 특성: 종족(faction) 5 + 직업(job) 8. 각 시너지는 역할이 다르다.
 const TRAITS = {
   kingdom: { name: '왕국', kind: 'faction', color: '#4f7dd8', counts: [2, 4, 6], role: '경제·생존',
     desc: ['웨이브 종료 골드 +1', '골드 +2, 왕국 체력 +25%', '골드 +3, 왕국 체력 +40%, 받는 피해 -10%'] },
   elf: { name: '엘프', kind: 'faction', color: '#3fae5a', counts: [2, 4, 6], role: '치명타',
-    desc: ['엘프 치명타 +15%', '치명타 +30%, 치명 피해 2.5배', '치명타 +45%, 치명 피해 3배'] },
+    desc: ['엘프 치명타 +15%', '치명타 +30%, 치명 피해 2.5배, 치명타가 별빛 폭발(주변에 40%)', '치명타 +45%, 치명 피해 3배, 별빛 폭발 70%'] },
   dwarf: { name: '드워프', kind: 'faction', color: '#c9772e', counts: [2, 4, 6], role: '처치 폭발',
-    desc: ['드워프가 잡은 적 폭발 (체력 7%)', '폭발 체력 10%, 범위 증가', '폭발 체력 14%, 폭발이 한 번 더 연쇄'] },
+    desc: ['드워프가 잡은 적 폭발 (체력 10%)', '폭발 체력 14%, 폭발로 죽은 적도 연쇄 폭발', '폭발 체력 18%, 연쇄 2번'] },
   orc: { name: '오크', kind: 'faction', color: '#6f9a3a', counts: [2, 4, 6], role: '처치 성장',
-    desc: ['오크가 적을 잡을 때마다 공격력 +2% (웨이브 동안, 최대 15회)', '처치당 +4%', '처치당 +6%, 오크 흡혈 15%'] },
+    desc: ['오크가 적을 잡을 때마다 공격력 +2% (웨이브 동안, 최대 15회)', '처치당 +4%, 15회 쌓이면 처치마다 함성(주변 밀치기)', '처치당 +6%, 오크 흡혈 15%'] },
   dragon: { name: '용인족', kind: 'faction', color: '#c94a6a', counts: [2, 4], role: '스킬 강화',
     desc: ['모든 유닛 스킬 피해 +20%, 용인족 시작 마나 +20', '스킬 피해 +50%, 용인족 시작 마나 +40'] },
   knight: { name: '기사', kind: 'job', color: '#9aa4b5', counts: [2, 4, 6], role: '버티기',
-    desc: ['기사 받는 피해 -15%, 도발 범위 +30%', '피해 -30%, 도발 시 보호막', '피해 -45%, 도발 주기 절반'] },
+    desc: ['기사 받는 피해 -15%, 도발 범위 +30%', '피해 -30%, 도발 시 보호막 + 충격파(주변 적 기절·피해)', '피해 -45%, 도발 주기 절반'] },
   warrior: { name: '전사', kind: 'job', color: '#e0524a', counts: [2, 4, 6], role: '근접 딜',
-    desc: ['전사 흡혈 15%, 공격력 +15%', '흡혈 30%, 공격력 +35%', '흡혈 45%, 공격력 +60%'] },
+    desc: ['전사 흡혈 15%, 공격력 +15%', '흡혈 30%, 공격력 +35%, 전사가 잡으면 피의 파동(주변에 60%)', '흡혈 45%, 공격력 +60%, 파동 100%'] },
   archer: { name: '궁수', kind: 'job', color: '#b8d45a', counts: [2, 4], role: '원거리·대공',
-    desc: ['궁수 공격 속도 +20% (궁수는 시너지 없이도 비행 적에게 피해 +50%)', '공속 +50%, 관통 +1 (비행 적 피해 +50%)'] },
+    desc: ['궁수 공격 속도 +20% (궁수는 시너지 없이도 비행 적에게 피해 +50%)', '공속 +50%, 관통 +1, 4번째 공격마다 화살 비 (5발)'] },
   mage: { name: '마법사', kind: 'job', color: '#a66be0', counts: [2, 4], role: '광역',
-    desc: ['마법사 범위 +25%', '범위 +50%, 마나 획득 +30%'] },
+    desc: ['마법사 범위 +25%', '범위 +50%, 마나 획득 +30%, 마법사가 잡으면 번개가 2마리에게 튐'] },
   cleric: { name: '성직자', kind: 'job', color: '#f0d870', counts: [2, 3], role: '회복',
     desc: ['웨이브마다 성벽 +3, 회복량 +30%', '성벽 +5, 회복량 +60%'] },
   assassin: { name: '암살자', kind: 'job', color: '#8a5ad8', counts: [2, 3], role: '후열 저격',
     desc: ['암살자 치명타 +20%, 치명 피해 +50%', '치명타 +35%, 치명 피해 +100%'] },
   artillery: { name: '포병', kind: 'job', color: '#d0a050', counts: [2, 3], role: '포격',
-    desc: ['포병 폭발 범위 +30%, 공격력 +20%', '범위 +60%, 공격력 +45%'] },
+    desc: ['포병 폭발 범위 +30%, 공격력 +20%', '범위 +60%, 공격력 +45%, 포탄 자리에 불바다 2초'] },
   shaman: { name: '주술사', kind: 'job', color: '#4ac0b0', counts: [2, 3], role: '약화',
     desc: ['모든 적 이동 속도 -10%', '적 이동 속도 -20%, 적이 받는 피해 +12%'] },
 };
@@ -361,31 +374,32 @@ const ELITE_AFFIX = {
 };
 
 // 웨이브: groups [종류, 마리 수, 'elite'?]. 웨이브마다 약점이 다르게 구성.
+// pressure: '압박 웨이브' (v7) — 평소보다 훨씬 많이 몰려오는 위기 구간. 잔챙이 수는 HORDE 배율이 따로 곱해짐.
 const WAVES = [
   { groups: [['skeleton', 22]], duration: 12 },
   { groups: [['skeleton', 30], ['zombie', 8]], duration: 14 },
-  { groups: [['skeleton', 36], ['bat', 16], ['bloater', 4]], duration: 16 },
+  { groups: [['skeleton', 50], ['bat', 24], ['bloater', 7]], duration: 16, pressure: true },
   { groups: [['skeleton', 40], ['zombie', 14], ['skarcher', 12], ['zombie', 1, 'elite']], duration: 16 },
   { groups: [['giant', 1], ['skeleton', 60], ['bloater', 6]], duration: 18, boss: true },
   { groups: [['armored', 18], ['skeleton', 50], ['bat', 15]], duration: 18 },
-  { groups: [['ghoul', 30], ['rider', 10], ['skeleton', 50], ['skarcher', 1, 'elite']], duration: 18 },
+  { groups: [['ghoul', 42], ['rider', 16], ['skeleton', 70], ['skarcher', 1, 'elite']], duration: 18, pressure: true },
   { groups: [['necro', 5], ['skeleton', 60], ['wraith', 14]], duration: 18 },
   { groups: [['zombie', 40], ['shieldskel', 30], ['bloater', 12], ['shieldskel', 1, 'elite']], duration: 20 },
   { groups: [['lich', 1], ['skeleton', 110], ['zombie', 30], ['necro', 4]], duration: 22, boss: true },
   { groups: [['rider', 30], ['ghoul', 40], ['bat', 30]], duration: 20 },
-  { groups: [['armored', 45], ['shieldskel', 40], ['ghoul', 1, 'elite']], duration: 22 },
+  { groups: [['armored', 60], ['shieldskel', 55], ['ghoul', 30], ['ghoul', 1, 'elite']], duration: 22, pressure: true },
   { groups: [['wraith', 50], ['bat', 70], ['skarcher', 40]], duration: 22 },
   { groups: [['skeleton', 140], ['bloater', 30], ['necro', 8], ['zombie', 2, 'elite']], duration: 24 },
   { groups: [['dragon', 1], ['bat', 80], ['wraith', 30], ['skeleton', 80]], duration: 24, boss: true },
   { groups: [['zombie', 90], ['armored', 50], ['skarcher', 50], ['armored', 1, 'elite']], duration: 26 },
-  { groups: [['rider', 60], ['ghoul', 80], ['necro', 10], ['rider', 2, 'elite']], duration: 26 },
+  { groups: [['rider', 80], ['ghoul', 110], ['necro', 14], ['rider', 2, 'elite']], duration: 26, pressure: true },
   { groups: [['bat', 130], ['wraith', 60], ['bloater', 40], ['shieldskel', 50]], duration: 26 },
   { groups: [['skeleton', 200], ['armored', 60], ['ghoul', 60], ['necro', 12], ['shieldskel', 2, 'elite']], duration: 28 },
   { groups: [['deathknight', 1], ['skeleton', 200], ['rider', 50], ['armored', 50], ['necro', 8]], duration: 28, boss: true },
 ];
 
-const WAVE_HP_GROWTH = 0.16;
-const ENEMY_DMG_GROWTH = 0.02;  // 웨이브마다 적 공격력 +6%
+const WAVE_HP_GROWTH = 0.23;
+const ENEMY_DMG_GROWTH = 0.035;  // 웨이브마다 적 공격력 +3.5%
 
 // 도발: 탱커(와 도발 유물 장착 유닛)가 주기적으로 주변 적을 끌어당김
 const TAUNT = { cd: 6, radius: 170, dur: 3 };
@@ -1123,7 +1137,7 @@ class Game {
     this.rng = makeRng(seed);
     // 플레이 기록 (판 끝에 파일로 저장해서 분석용)
     this.history = { v: 1, seed, started: Date.now(), commander: null, waves: [], augments: [], result: null };
-    this.tally = { buys: [], sells: [], rerolls: 0, equips: [] };
+    this.tally = { buys: [], sells: [], rerolls: 0, equips: [], levels: 0 };
     this.gold = ECONOMY.startGold;
     this.baseMaxHp = ECONOMY.baseHp;
     this.hp = ECONOMY.baseHp;
@@ -1149,6 +1163,7 @@ class Game {
     this.kills = 0;
     this.waveKills = 0;
     this.baseHits = 0;
+    this.combo = 0; this.bestCombo = 0; this.lastKillT = -99;
     this.lastSettle = null;
     this.commander = null;
     this.freeRerolls = 0;
@@ -1187,7 +1202,24 @@ class Game {
   interest() { return Math.min(Math.floor(this.gold / ECONOMY.interestPer), this.interestMax()); }
 
   // ---------- 상점과 경제 ----------
-  shopOdds() { return ECONOMY.shopOdds.find(o => this.wave <= o.upTo).odds; }
+  shopOdds() { return ECONOMY.shopOddsByPop[Math.max(3, Math.min(ECONOMY.maxPop, this.pop))]; }
+
+  // v7 레벨업: 골드로 출전 인원 +1 (롤체식). 인원이 늘면 상점에 비싼 유닛이 더 잘 나온다.
+  levelCost() {
+    if (this.pop >= ECONOMY.maxPop) return null;
+    const c = ECONOMY.levelCost;
+    return c[Math.max(0, Math.min(c.length - 1, this.pop - ECONOMY.startPop))];
+  }
+  levelUp() {
+    if (this.over || this.phase === 'augment') return false;
+    const cost = this.levelCost();
+    if (cost === null || this.gold < cost) return false;
+    this.gold -= cost;
+    this.pop++;
+    this.tally.levels = (this.tally.levels || 0) + 1;
+    this.events.push({ type: 'levelUp', pop: this.pop });
+    return true;
+  }
 
   randomUnitKey() {
     const odds = this.shopOdds();
@@ -1279,6 +1311,11 @@ class Game {
           keep.star = star + 1;
           if (keep.alive !== undefined) this.makeFighter(keep, true);
           this.events.push({ type: 'merge', uid: keep.uid, star: keep.star });
+          if (keep.star === 3 && ECONOMY.star3Relic) {   // v7: 3성 달성 보상
+            const rk = Object.keys(RELICS);
+            const key = rk[Math.floor(this.rng() * rk.length)];
+            this.events.push({ type: 'relic', key, x: keep.x ?? 600, y: keep.y ?? 300, kept: this.addRelic(key), star3: true });
+          }
         }
       }
     }
@@ -1465,29 +1502,36 @@ class Game {
       kingdomReduce: L('kingdom') >= 3 ? 0.1 : 0,
       elfCrit: [0, 0.15, 0.3, 0.45][L('elf')],
       elfCritMult: [2, 2, 2.5, 3][L('elf')],
-      dwarfExplode: [0, 0.07, 0.1, 0.14][L('dwarf')],   // v5.4 하향 (10/15/20% → 7/10/14%)
-      dwarfRadius: [0, 36, 46, 54][L('dwarf')],
-      dwarfChain: L('dwarf') >= 3 ? 1 : 0,   // 연쇄는 6드워프에서 딱 한 번만
+      dwarfExplode: [0, 0.1, 0.14, 0.18][L('dwarf')],   // v7: 연쇄 폭발 부활 (물량이 늘어난 만큼)
+      dwarfRadius: [0, 40, 50, 60][L('dwarf')],
+      dwarfChain: [0, 0, 1, 2][L('dwarf')],   // 폭발로 죽은 적이 다시 터지는 횟수
+      elfBurst: [0, 0, 0.4, 0.7][L('elf')],   // v7: 치명타 별빛 폭발 (주변에 치명 피해의 %)
       orcStack: [0, 0.02, 0.04, 0.06][L('orc')],
       orcLs: L('orc') >= 3 ? 0.15 : 0,
+      orcRoar: L('orc') >= 2,                // v7: 15스택이면 처치마다 함성
       skillAmp: [1, 1.2, 1.5][L('dragon')],
       dragonMana: [0, 20, 40][L('dragon')],
       knightReduce: [0, 0.15, 0.3, 0.45][L('knight')],
       knightTauntR: L('knight') >= 1 ? 1.3 : 1,
       knightShield: L('knight') >= 2,
       knightTauntCd: L('knight') >= 3 ? 0.5 : 1,
+      knightQuake: L('knight') >= 2,         // v7: 도발 충격파
       warriorLs: [0, 0.15, 0.3, 0.45][L('warrior')],
       warriorAtk: [0, 0.15, 0.35, 0.6][L('warrior')],
+      warriorWave: [0, 0, 0.6, 1][L('warrior')],   // v7: 처치 시 피의 파동
       archerAs: [0, 0.2, 0.5][L('archer')],
       archerPierce: L('archer') >= 2 ? 1 : 0,
+      archerVolley: L('archer') >= 2,        // v7: 4번째 공격마다 화살 비
       mageRadius: [1, 1.25, 1.5][L('mage')],
       mageMana: L('mage') >= 2 ? 1.3 : 1,
+      mageArc: L('mage') >= 2,               // v7: 처치 시 번개 튐
       clericHeal: [1, 1.3, 1.6][L('cleric')],
       clericBase: [0, 3, 5][L('cleric')],
       assassinCrit: [0, 0.2, 0.35][L('assassin')],
       assassinCritDmg: [0, 0.5, 1][L('assassin')],
       artRadius: [1, 1.3, 1.6][L('artillery')],
       artAtk: [0, 0.2, 0.45][L('artillery')],
+      artFire: L('artillery') >= 2,          // v7: 포탄 자리 불바다
       shamanSlow: [0, 0.1, 0.2][L('shaman')],
       shamanAmp: L('shaman') >= 2 ? 0.12 : 0,
     };
@@ -1572,6 +1616,12 @@ class Game {
     u.skillAmp = b.skillAmp;
     u.isDwarf = has('dwarf');
     u.isOrc = has('orc');
+    u.isElf = has('elf');
+    u.wWave = has('warrior') ? b.warriorWave : 0;
+    u.mArc = has('mage') && b.mageArc;
+    u.volley = def.attack === 'arrow' && has('archer') && b.archerVolley;
+    u.artFire = has('artillery') && b.artFire;
+    u.quake = has('knight') && b.knightQuake;
     u.assassin = has('assassin');
     u.antiAir = has('archer') ? ANTI_AIR : 0;   // 궁수: 비행 적에게 추가 피해
     u.areaMult = has('mage') ? b.mageRadius : 1;
@@ -1595,10 +1645,18 @@ class Game {
     delete u.alive; delete u.x; delete u.y; delete u.hp; delete u.maxHp; delete u.target;
   }
 
+  // v7 물량 배율: 잔챙이 마리 수에 곱한다 (웨이브가 갈수록 커짐, 웨이브당 상한)
+  hordeMult(n = this.wave) {
+    const w = WAVES[n - 1];
+    const fodder = w.groups.filter(([k, , e]) => !e && HORDE.kinds.includes(k)).reduce((s, [, c]) => s + c, 0);
+    return fodder ? Math.max(1, Math.min(HORDE.start + HORDE.perWave * (n - 1), HORDE.max, HORDE.cap / fodder)) : 1;
+  }
+
   wavePreview(n = this.wave) {
     const w = WAVES[n - 1];
     if (!w) return [];
-    return w.groups.map(([k, c, e]) => ({ key: k, name: (e ? '정예 ' : '') + ENEMIES[k].name, count: c, elite: !!e, flying: !!ENEMIES[k].flying }));
+    const m = this.hordeMult(n);
+    return w.groups.map(([k, c, e]) => ({ key: k, name: (e ? '정예 ' : '') + ENEMIES[k].name, count: !e && HORDE.kinds.includes(k) ? Math.round(c * m) : c, elite: !!e, flying: !!ENEMIES[k].flying }));
   }
 
   startBattle() {
@@ -1608,6 +1666,7 @@ class Game {
     this.time = 0;
     this.waveKills = 0;
     this.baseHits = 0;
+    this.combo = 0; this.bestCombo = 0; this.lastKillT = -99;
     this.enemies = [];
     this.projectiles = [];
     this.zones = [];
@@ -1628,7 +1687,7 @@ class Game {
       synergies: Object.fromEntries(Object.entries(lv).filter(([, l]) => l > 0)),
       ...this.tally,
     };
-    this.tally = { buys: [], sells: [], rerolls: 0, equips: [] };
+    this.tally = { buys: [], sells: [], rerolls: 0, equips: [], levels: 0 };
     this.buildSpawnQueue();
     this.events.push({ type: 'waveStart', boss: !!WAVES[this.wave - 1].boss });
     return true;
@@ -1637,17 +1696,21 @@ class Game {
   buildSpawnQueue() {
     const w = WAVES[this.wave - 1];
     const list = [], special = [];
+    // v7 물량: 잔챙이는 HORDE.count배 (웨이브당 상한 HORDE.cap)
+    const mult = this.hordeMult();
     for (const [k, c, e] of w.groups) {
-      for (let i = 0; i < c; i++) (ENEMIES[k].boss || e ? special : list).push({ kind: k, elite: !!e });
+      const n = !e && HORDE.kinds.includes(k) ? Math.round(c * mult) : c;
+      for (let i = 0; i < n; i++) (ENEMIES[k].boss || e ? special : list).push({ kind: k, elite: !!e });
     }
     for (let i = list.length - 1; i > 0; i--) {
       const j = Math.floor(this.rng() * (i + 1));
       [list[i], list[j]] = [list[j], list[i]];
     }
-    const packs = Math.max(2, Math.round(list.length / 45));
+    // 덩어리로 몰려온다: 묶음 수는 적게, 한 묶음은 짧은 시간 안에
+    const packs = Math.max(2, Math.min(5, Math.round(list.length / 110)));
     this.spawnQueue = list.map((s, i) => {
       const pack = Math.floor((i / list.length) * packs);
-      return { t: (pack / packs) * w.duration + this.rng() * 2.2, ...s };
+      return { t: (pack / packs) * w.duration + this.rng() * 1.4, ...s };
     });
     special.forEach((s, i) => this.spawnQueue.push({ t: w.duration * (0.3 + 0.25 * i), ...s }));
     this.spawnQueue.sort((a, b) => a.t - b.t);
@@ -1655,14 +1718,15 @@ class Game {
 
   spawnEnemy(kind, x, y, elite = false) {
     const def = ENEMIES[kind];
-    const hpMult = (1 + WAVE_HP_GROWTH * (this.wave - 1)) * (elite ? ELITE.hp : 1);
+    const horde = !elite && HORDE.kinds.includes(kind);
+    const hpMult = (1 + WAVE_HP_GROWTH * (this.wave - 1)) * (elite ? ELITE.hp : 1) * (horde ? HORDE.hp : 1);
     const e = {
       kind, def, elite,
       x: x ?? FIELD.spawnX + this.rng() * 30,
       y: y ?? FIELD.top + 24 + this.rng() * (FIELD.bottom - FIELD.top - 48),
       hp: def.hp * hpMult, maxHp: def.hp * hpMult,
       size: def.size * (elite ? ELITE.size : 1),
-      dps: def.dps * (elite ? ELITE.dps : 1),
+      dps: def.dps * (elite ? ELITE.dps : horde ? HORDE.dps : 1),
       baseDmg: elite ? ELITE.baseDmg : def.baseDmg,
       speed: def.speed * (elite ? 0.85 : 1),
       alive: true, stun: 0, flash: 0, taunt: null, curse: null, slow: null, affix: null,
@@ -1771,6 +1835,11 @@ class Game {
             for (const e of near) e.taunt = { by: u, t: TAUNT.dur };
             u.tauntCd = TAUNT.cd * u.tauntCdMult;
             if (u.tauntShield) u.shield = Math.max(u.shield, u.maxHp * 0.15);
+            if (u.quake) {   // v7 기사 4: 충격파
+              const qr = u.tauntR * 0.6;
+              for (const e of this.enemiesInRadius(u, qr, false)) { this.damage(e, u.atk * 1.5, { owner: u, crit: 0, gen: 99 }, true, true); if (e.alive && !e.def.boss) e.stun = Math.max(e.stun, 0.6); }
+              this.events.push({ type: 'blast', x: u.x, y: u.y, r: qr, color: '#c8d4f0', quake: true });
+            }
             if (u.genAura) for (const f of fighters) if (f !== u && dist2(f, u) <= 150 * 150) f.shield = Math.max(f.shield, f.maxHp * 0.2);
             this.events.push({ type: 'taunt', x: u.x, y: u.y, r: u.tauntR });
           } else u.tauntCd = 0.4;
@@ -2040,6 +2109,11 @@ class Game {
         break;
       }
       case 'arrow':
+        if (u.volley && u.atkCount % 4 === 0) {   // v7 궁수 4: 화살 비
+          for (let i = -2; i <= 2; i++) this.fireArrow(u, t, i * 0.12);
+          this.events.push({ type: 'shoot', volley: true, x: u.x, y: u.y });
+          break;
+        }
         this.fireArrow(u, t, u.multishot ? -0.08 : 0);
         if (u.multishot) this.fireArrow(u, t, 0.08);
         if (u.split) this.splitHit(u, t, u.atk);
@@ -2470,6 +2544,7 @@ class Game {
     const armor = (e.def.armor || 0) * (e.elite ? 1.5 : 1);
     if (armor) dmg = Math.max(dmg * 0.2, dmg - armor);
     const dealt = Math.min(dmg, e.hp);
+    const over = dmg - e.hp;
     e.hp -= dmg;
     e.flash = 0.09;
     if (dmg >= 45 && !e.def.boss && !e.elite) e.x += 5;
@@ -2478,7 +2553,18 @@ class Game {
     // 흡혈 회복량도 힐량 통계에 합산
     if (src && src.lifesteal && src.alive) this.heal(src, src, dealt * src.lifesteal);
     this.events.push({ type: 'hit', x: e.x, y: e.y - e.size, dmg, crit, quiet, resist: (aoe && !!e.def.aoeResist) || !!armor });
-    if (e.hp <= 0) this.kill(e, src);
+    if (crit && f && f.isElf && this.bonus.elfBurst) {   // v7 엘프 4: 치명타 별빛 폭발 (처리는 프레임 끝에)
+      this.pendingExplosions.push({ x: e.x, y: e.y, dmg: dmg * this.bonus.elfBurst, r: 42, gen: 99, owner: f, color: '#b8ffb0', skip: e });
+    }
+    if (e.hp <= 0) {
+      this.kill(e, src);
+      // v7 넘친 피해: 단일 공격으로 잡고 남은 피해가 바로 옆 적에게 (잔챙이 무리가 '녹는' 느낌, 한 번만)
+      if (!aoe && f && over > 3 && HORDE.spill) {
+        let near = null, bd = HORDE.spillRange ** 2;
+        for (const o of this.enemies) { if (!o.alive || o === e) continue; const d = dist2(o, e); if (d < bd) { bd = d; near = o; } }
+        if (near) this.damage(near, over * HORDE.spill, { owner: f, crit: 0, gen: 99, melee: f.melee }, true, true);
+      }
+    }
   }
 
   kill(e, src) {
@@ -2486,6 +2572,11 @@ class Game {
     e.alive = false;
     this.kills++;
     this.waveKills++;
+    if (this.phase === 'battle') {   // v7 처치 콤보
+      this.combo = this.time - this.lastKillT <= COMBO.window ? this.combo + 1 : 1;
+      this.lastKillT = this.time;
+      if (this.combo > this.bestCombo) this.bestCombo = this.combo;
+    }
     this.events.push({ type: 'death', x: e.x, y: e.y, color: e.def.color, size: e.size, boss: !!e.def.boss, elite: e.elite, flying: !!e.def.flying, kind: e.kind });
     const owner = src && src.owner;
     const killer = owner && owner.alive !== undefined ? owner : null;
@@ -2493,12 +2584,18 @@ class Game {
     const gen = src && src.gen !== undefined ? src.gen : -1;
     const fromDwarf = (src && src.isDwarf && gen < 0) || (gen >= 0 && gen < this.bonus.dwarfChain);
     if (fromDwarf && this.bonus.dwarfExplode > 0) {
-      this.pendingExplosions.push({ x: e.x, y: e.y, dmg: Math.min(e.maxHp * this.bonus.dwarfExplode, 400), r: this.bonus.dwarfRadius, gen: gen + 1, owner });
+      this.pendingExplosions.push({ x: e.x, y: e.y, dmg: Math.min(e.maxHp * this.bonus.dwarfExplode, 600), r: this.bonus.dwarfRadius, gen: gen + 1, owner });
     } else if (this.hasAug('volatile') && gen < 0) {
       this.pendingExplosions.push({ x: e.x, y: e.y, dmg: e.maxHp * 0.06, r: 35, gen: 99, owner, small: true });
     }
     if (killer && killer.alive) {
       if (killer.isOrc && this.bonus.orcStack) killer.orcStacks = Math.min(15, killer.orcStacks + 1);
+      // v7 눈에 보이는 시너지: 직접 잡았을 때만 (파동·번개로 죽은 건 다시 안 터짐 → 무한 연쇄 없음)
+      if (src === killer) {
+        if (killer.wWave) this.pendingExplosions.push({ x: e.x, y: e.y, dmg: killer.atk * killer.wWave, r: 50, gen: 99, owner: killer, color: '#ff5a4a' });
+        if (killer.isOrc && this.bonus.orcRoar && killer.orcStacks >= 15) this.pendingExplosions.push({ x: killer.x, y: killer.y, dmg: killer.atk * 0.5, r: 60, gen: 99, owner: killer, color: '#9acd4a', push: 28 });
+        if (killer.mArc) this.pendingExplosions.push({ x: e.x, y: e.y, dmg: killer.atk * 0.8, arc: 2, r: 130, gen: 99, owner: killer });
+      }
       if (killer.key === 'grunt') {
         this.heal(killer, killer, killer.maxHp * killer.sv.heal);
         if (killer.star === 3) killer.frenzyStacks = Math.min(15, killer.frenzyStacks + 1);
@@ -2527,9 +2624,20 @@ class Game {
     const list = this.pendingExplosions;
     this.pendingExplosions = [];
     for (const ex of list) {
-      this.events.push({ type: 'blast', x: ex.x, y: ex.y, r: ex.r, color: ex.small ? '#d0d0a0' : '#ff9a3d', chain: true });
       const src = { gen: ex.gen, owner: ex.owner, crit: 0 };
-      for (const e of this.enemiesInRadius(ex, ex.r, true)) this.damage(e, ex.dmg, src, true, true);
+      if (ex.arc) {   // 마법사 번개: 가까운 적 ex.arc마리에게 튐
+        const near = this.enemiesInRadius(ex, ex.r, true).sort((a, b) => dist2(a, ex) - dist2(b, ex)).slice(0, ex.arc);
+        if (!near.length) continue;
+        this.events.push({ type: 'lightning', pts: [{ x: ex.x, y: ex.y }, ...near.map(e => ({ x: e.x, y: e.y }))], small: true, color: '#d8a8ff' });
+        for (const e of near) this.damage(e, ex.dmg, src, true, true);
+        continue;
+      }
+      this.events.push({ type: 'blast', x: ex.x, y: ex.y, r: ex.r, color: ex.color || (ex.small ? '#d0d0a0' : '#ff9a3d'), chain: true, gen: ex.gen });
+      for (const e of this.enemiesInRadius(ex, ex.r, true)) {
+        if (e === ex.skip) continue;
+        this.damage(e, ex.dmg, src, true, true);
+        if (ex.push && e.alive && !e.def.boss) e.x = Math.min(FIELD.spawnX + 20, e.x + ex.push);
+      }
     }
   }
 
@@ -2552,6 +2660,9 @@ class Game {
           if (stunC && e.alive && !e.def.boss && this.rng() < stunC) e.stun = Math.max(e.stun, 0.8);
         }
         this.events.push({ type: 'blast', x: p.tx, y: p.ty, r: p.radius, color: p.kind === 'shell' ? '#ffb347' : '#c49bff', big: p.big, boom: true });
+        if (p.kind === 'shell' && p.src && p.src.artFire && this.zones.length < 40) {   // v7 포병 3: 불바다 (소리 없이 조용히)
+          this.zones.push({ tick: 0, max: 2, t: 2, kind: 'fire', x: p.tx, y: p.ty, r: p.radius * 0.8, dps: p.src.atk * 0.7, src: p.src });
+        }
       }
     }
     this.projectiles = this.projectiles.filter(p => p.life > 0);
@@ -2724,7 +2835,7 @@ class Game {
     f.hp -= d;
     // 피격 반짝임: 계속 맞는 중이면 체력 4%씩 깎일 때마다 한 번
     f.hurtAcc = (f.hurtAcc || 0) + d;
-    if (f.hurtAcc > f.maxHp * 0.04 && !(f.hurtT > this.time - 0.15)) { f.hurtT = this.time; f.hurtAcc = 0; }
+    if (f.hurtAcc > f.maxHp * 0.1 && !(f.hurtT > this.time - 0.4)) { f.hurtT = this.time; f.hurtAcc = 0; }
     if (f.stats) f.stats.taken += d;
     this.gainMana(f, (d / f.maxHp) * MANA.takenFull);
     // 드워프 방패병 3성: 가시 갑옷 반격
@@ -2774,7 +2885,7 @@ class Game {
     const c = this.curLog;
     if (!c) return;
     c.baseHits = this.baseHits; c.kills = this.waveKills; c.time = Math.round(this.time * 10) / 10;
-    c.hpAfter = this.hp;
+    c.hpAfter = this.hp; c.bestCombo = this.bestCombo;
     c.income = settle ? settle.total : 0;
     c.dmg = this.board.map(u => ({ key: u.key, dmg: Math.round(u.stats?.dmg || 0), taken: Math.round(u.stats?.taken || 0), heal: Math.round(u.stats?.heal || 0) }));
     this.history.waves.push(c);
@@ -2793,9 +2904,11 @@ class Game {
       boss: w.boss ? ECONOMY.bossBonus : 0,
       plunder: this.hasAug('plunder') ? Math.floor(this.waveKills / 25) : 0,
       heal: this.bonus.clericBase && this.hp < this.baseMaxHp ? Math.min(this.bonus.clericBase, this.baseMaxHp - this.hp) : 0,
-      popUp: ECONOMY.popUpAfterWave.includes(this.wave),
+      popUp: ECONOMY.popUpAfterWave.includes(this.wave) && this.pop < ECONOMY.maxPop,
+      bestCombo: this.bestCombo,
+      combo: COMBO.tiers.filter(t => this.bestCombo >= t).length,
     };
-    settle.total = settle.base + settle.interest + settle.kingdom + settle.boss + settle.plunder;
+    settle.total = settle.base + settle.interest + settle.kingdom + settle.boss + settle.plunder + settle.combo;
     this.gold += settle.total;
     this.hp = Math.min(this.baseMaxHp, this.hp + settle.heal);
     if (settle.popUp) this.pop++;
@@ -3082,14 +3195,19 @@ const pfx = createSkillFx();   // 도트 스킬 이펙트 (pixelfx). 주소 끝 
 if (params.has('nofx')) pfx.enabled = false;
 const texts = [];         // 떠오르는 글자
 const skillTags = new Map(); // 유닛 uid → 머리 위 스킬 이름표 { name, t, max, color, star3 }
-let shake = 0;
+// 화면 흔들림 (game-feel 스킬의 trauma 방식): 이벤트가 trauma(0~1)를 올리고, 실제 흔들림은 trauma²라
+// 자잘한 이벤트는 거의 안 흔들리고 큰 순간만 확 흔들린다. 매 프레임 무작위 대신 부드러운 사인 합.
+let trauma = 0;
+const SHAKE_MAX = 16;
+function shakeTo(px) { trauma = Math.min(1, Math.max(trauma, px / 22)); }
+let comboTier = 0;   // 이번 웨이브에 넘은 콤보 단계
 let screenFlash = null;   // 큰 스킬 때 전장 전체가 번쩍 { t, max, color, a }
 let hitStop = 0;
 let wallFlash = 0;
 let killPulse = 0;
 let star3Fx = null;        // 3성 합성 연출 { x, y, key, t }
 let uiTime = 0;
-let streakNext = 100;
+const COMBO_COL = ['#ffffff', '#ffe066', '#ff9a3d', '#ff5ad0'];
 let banner = { text: '왕국의 성벽을 지켜라', sub: '상점에서 유닛 구매 → 격자에 배치 → 전투 시작 (20웨이브)', t: 5 };
 let settlePanel = null;
 let mouse = { x: -100, y: -100, down: false };
@@ -3111,6 +3229,7 @@ const UI = {
   pauseBtn: { x: 1014, y: 12, w: 78, h: 34 },
   speedBtn: { x: 1100, y: 12, w: 74, h: 34 },
   skipBtn: { x: 1182, y: 12, w: 90, h: 34 },
+  levelBtn: { x: 582, y: 8, w: 102, h: 44 },
   info: { x: 1016, y: 62, w: 258, h: 488 },
   stats: { x: 1016, y: 352, w: 258 },
 };
@@ -3207,6 +3326,7 @@ canvas.addEventListener('pointerdown', e => {
   if (inRect(p, UI.statsBtn)) { showStats = !showStats; play('click'); return; }
   if (inRect(p, UI.muteBtn)) { toggleMute(); play('click'); return; }
   if (inRect(p, UI.skipBtn)) { skipWave(); return; }
+  if (inRect(p, UI.levelBtn)) { doLevelUp(); return; }
   for (const r of synergyRects) {
     if (inRect(p, r)) { hlTrait = hlTrait === r.t ? null : r.t; play('click'); return; }
   }
@@ -3310,6 +3430,7 @@ window.addEventListener('keydown', e => {
   if (pickingCmd()) { if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) pickCommander(+e.code.slice(-1) - 1); return; }
   if (e.code === 'Space') { e.preventDefault(); tryStart(); }
   if (e.code === 'KeyD') doReroll();
+  if (e.code === 'KeyE') doLevelUp();
   if (e.code === 'KeyF') cycleSpeed();
   if (e.code === 'KeyP') paused = !paused;
   if (e.code === 'KeyM') toggleMute();
@@ -3322,6 +3443,12 @@ window.addEventListener('keydown', e => {
     pop(FCX, 110, '+150 해골 (테스트)', '#ff9090');
   }
 });
+
+function doLevelUp() {
+  const cost = game.levelCost();
+  if (cost === null) { pop(UI.levelBtn.x + 50, 70, '이미 최대 인원', '#ff8080'); play('error'); return; }
+  if (!game.levelUp()) { pop(UI.levelBtn.x + 50, 70, `골드 부족 (${cost}골드)`, '#ff8080'); play('error'); }
+}
 
 function doReroll() {
   if (game.reroll()) { pop(UI.reroll.x + 84, UI.reroll.y + 10, `-${game.rerollCost()}골드`, '#ffd34d'); play('click'); }
@@ -3361,8 +3488,8 @@ function tryStart() {
   game.startBattle();
   const w = WAVES[game.wave - 1];
   const elites = game.spawnQueue.filter(s => s.elite).length;
-  banner = { text: `웨이브 ${game.wave}`, sub: w.boss ? '보스 등장!' : `적 ${game.spawnQueue.length}마리${elites ? ' · 정예 있음' : ''}`, t: 1.6 };
-  streakNext = 100;
+  banner = { text: w.pressure ? `웨이브 ${game.wave} · 압박!` : `웨이브 ${game.wave}`, sub: w.boss ? '보스 등장!' : `적 ${game.spawnQueue.length}마리${elites ? ' · 정예 있음' : ''}`, t: 1.6 };
+  comboTier = 0;
 }
 
 // ---------- 플레이 기록 ----------
@@ -3436,9 +3563,12 @@ function streaks(x, y, n, color, sMin = 160, sMax = 420, life = 0.45, width = 2.
 
 // 스킬 발동 연출: 히트스톱 + 화면 흔들림·번쩍임 + 빛기둥 + 이중 충격파 + 섬광 + 빛줄기 파편
 function skillBurst(x, y, color, big) {
-  hitStop = Math.max(hitStop, big ? 0.14 : 0.05);
-  shake = Math.max(shake, big ? 13 : 5);
-  screenFlash = { t: big ? 0.28 : 0.12, max: big ? 0.28 : 0.12, color, a: big ? 0.32 : 0.1 };
+  // 등급: 일반 스킬은 '작은' 등급 (멈춤·흔들림·화면 번쩍 없음, 그 자리 연출만). 3성 스킬만 '큰' 등급.
+  if (big) {
+    hitStop = Math.max(hitStop, 0.1);
+    shakeTo(13);
+    screenFlash = { t: 0.28, max: 0.28, color, a: 0.3 };
+  }
   fx.push({ kind: 'pillar', x, y: y + 14, w: big ? 52 : 32, h: big ? 220 : 150, life: big ? 0.7 : 0.5, max: big ? 0.7 : 0.5, color });
   fx.push({ kind: 'shock', x, y, r0: 8, r1: big ? 170 : 100, lw: big ? 14 : 9, life: 0.45, max: 0.45, color });
   fx.push({ kind: 'shock', x, y, r0: 4, r1: big ? 110 : 65, lw: 5, life: 0.3, max: 0.3, color: '#ffffff' });
@@ -3571,26 +3701,30 @@ function handleEvents() {
         play(ev.boss ? 'bossDie' : 'death');
         fx.push({ kind: 'corpse', x: ev.x, y: ev.y, r: ev.size, life: 0.5, max: 0.5, color: ev.color });
         sparks(ev.x, ev.y, ev.boss ? 50 : ev.elite ? 20 : 4, ev.color, ev.boss ? 220 : 100, ev.boss ? 6 : 2.5);
-        if (ev.boss) { boomBurst(ev.x, ev.y, 160, '#ffcf8a'); screenFlash = { t: 0.4, max: 0.4, color: '#ffffff', a: 0.45 }; shake = 22; hitStop = 0.25; banner = { text: '보스 처치!', sub: `+${ECONOMY.bossBonus} 골드 · 유물 획득`, t: 2.2 }; }
-        else if (ev.elite) { shake = Math.max(shake, 9); hitStop = Math.max(hitStop, 0.08); }
-        if (game.phase === 'battle' && game.waveKills >= streakNext) {
-          pop(FCX, 150, `${streakNext}마리 처치!`, '#ffcf4d', 30, 1.2, { popScale: 1 });
-          streakNext += 100;
+        if (ev.boss) { boomBurst(ev.x, ev.y, 160, '#ffcf8a'); screenFlash = { t: 0.4, max: 0.4, color: '#ffffff', a: 0.45 }; shakeTo(22); hitStop = 0.25; banner = { text: '보스 처치!', sub: `+${ECONOMY.bossBonus} 골드 · 유물 획득`, t: 2.2 }; }
+        else if (ev.elite) { shakeTo(9); hitStop = Math.max(hitStop, 0.08); }
+        if (game.phase === 'battle' && comboTier < COMBO.tiers.length && game.combo >= COMBO.tiers[comboTier]) {
+          pop(FCX + 150, 104, `${COMBO.tiers[comboTier]}콤보! +1골드`, COMBO_COL[comboTier + 1], 26, 1.3, { popScale: 1 });
+          play('merge');
+          shakeTo(9);
+          comboTier++;
         }
         break;
       case 'relic':
         play('relic');
-        pop(ev.x, ev.y - 30, ev.kept ? `유물: ${RELICS[ev.key].name}` : '보관함 가득 → +2골드', RELICS[ev.key].color, 18, 1.8, { popScale: 0.8 });
+        pop(ev.x, ev.y - 30, (ev.star3 ? '3성 보상 ' : '') + (ev.kept ? `유물: ${RELICS[ev.key].name}` : '보관함 가득 → +2골드'), RELICS[ev.key].color, 18, 1.8, { popScale: 0.8 });
         fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: 60, life: 0.7, max: 0.7, color: RELICS[ev.key].color, fill: false });
         break;
       case 'blast':
         if (ev.chain && fx.length > FX_MAX - 20) break;
         if (ev.boom || ev.big) play('boom'); else if (ev.chain) play('chain');
         fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: ev.r, life: ev.big ? 0.5 : 0.3, max: ev.big ? 0.5 : 0.3, color: ev.color, fill: true, thin: ev.chain });
-        if (ev.big) { shake = Math.max(shake, 10); hitStop = Math.max(hitStop, 0.05); sparks(ev.x, ev.y, 14, ev.color, 180, 3.5); boomBurst(ev.x, ev.y, ev.r, ev.color); }
+        if (ev.big) { shakeTo(10); hitStop = Math.max(hitStop, 0.05); sparks(ev.x, ev.y, 14, ev.color, 180, 3.5); boomBurst(ev.x, ev.y, ev.r, ev.color); }
+        else if (ev.quake) { shakeTo(8); boomBurst(ev.x, ev.y, ev.r, ev.color); }
+        else if (ev.chain && ev.gen >= 1 && fx.length < FX_MAX - 60) sparks(ev.x, ev.y, 5, ev.color, 120, 2.5);   // 드워프 연쇄 2단계 이상: 파편 추가
         else if (ev.boom) boomBurst(ev.x, ev.y, ev.r * 0.8, ev.color);
-        else if (ev.enemy) shake = Math.max(shake, 6);
-        else if (!ev.chain) shake = Math.max(shake, 2.5);
+        else if (ev.enemy) shakeTo(6);
+        else if (!ev.chain) shakeTo(2.5);
         break;
       case 'lightning':
         play('zap');
@@ -3600,13 +3734,13 @@ function handleEvents() {
       case 'cone':
         play('fire');
         fx.push({ kind: 'cone', x: ev.x, y: ev.y, ang: ev.ang, r: ev.r, life: ev.big ? 0.4 : 0.22, max: ev.big ? 0.4 : 0.22, color: ev.big ? '#ff5a1a' : '#ff8a2a', spread: ev.big ? 0.75 : 0.6 });
-        if (ev.big) { shake = Math.max(shake, 6); fx.push({ kind: 'flare', x: ev.x + Math.cos(ev.ang) * ev.r * 0.5, y: ev.y + Math.sin(ev.ang) * ev.r * 0.5, r: ev.r * 0.6, life: 0.3, max: 0.3, color: '#ff7a2a' }); }
+        if (ev.big) { shakeTo(6); fx.push({ kind: 'flare', x: ev.x + Math.cos(ev.ang) * ev.r * 0.5, y: ev.y + Math.sin(ev.ang) * ev.r * 0.5, r: ev.r * 0.6, life: 0.3, max: 0.3, color: '#ff7a2a' }); }
         break;
       case 'breath': {
         play('fire');
         const ang = Math.atan2(ev.to.y - ev.from.y, ev.to.x - ev.from.x);
         fx.push({ kind: 'cone', x: ev.from.x, y: ev.from.y, ang, r: Math.hypot(ev.to.x - ev.from.x, ev.to.y - ev.from.y) + ev.r * 0.5, life: 0.5, max: 0.5, color: '#9cf2ff' });
-        shake = Math.max(shake, 7);
+        shakeTo(7);
         break;
       }
       case 'slash':
@@ -3623,7 +3757,7 @@ function handleEvents() {
         fx.push({ kind: 'spin', x: ev.x, y: ev.y, r: ev.r, life: 0.28, max: 0.28, color: ev.big ? '#ffffff' : null });
         break;
       case 'shoot': play('shoot'); break;
-      case 'cannon': play('cannon'); shake = Math.max(shake, 1.5); break;
+      case 'cannon': play('cannon'); shakeTo(1.5); break;
       case 'heal':
         play('heal');
         fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: ev.r || 26, life: 0.4, max: 0.4, color: '#7dff9a', fill: false });
@@ -3639,7 +3773,7 @@ function handleEvents() {
       case 'baseHit':
         play('baseHit');
         wallFlash = 0.3;
-        shake = Math.max(shake, ev.dmg >= 10 ? 14 : 3);
+        shakeTo(ev.dmg >= 10 ? 14 : 3);
         pop(FIELD.baseX + 14, ev.y, `-${ev.dmg}`, '#ff5050', ev.dmg >= 10 ? 24 : 16, 0.8);
         break;
       case 'skill': {
@@ -3657,7 +3791,7 @@ function handleEvents() {
         fx.push({ kind: 'shock', x: ev.x, y: ev.y, r0: ev.r * 0.3, r1: ev.r * 1.3, lw: 10, life: 0.5, max: 0.5, color: '#bfeaff' });
         fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: ev.r, life: 0.6, max: 0.6, color: '#9fe0ff', fill: true });
         streaks(ev.x, ev.y, 22, '#dff6ff', 120, 340, 0.5, 2.5);
-        shake = Math.max(shake, 6);
+        shakeTo(6);
         break;
       }
       case 'zone': play(ev.kind === 'storm' ? 'zap' : 'fire'); break;
@@ -3696,7 +3830,7 @@ function handleEvents() {
       case 'boss':
         play('boss');
         banner = { text: `${ev.name} 등장!`, sub: '보스', t: 2 };
-        shake = 12;
+        shakeTo(12);
         break;
       case 'elite':
         play('horn');
@@ -3714,6 +3848,10 @@ function handleEvents() {
         fx.push({ kind: 'ring', x: ev.x, y: ev.y, r: 24, life: 0.5, max: 0.5, color: ev.color || '#ffcf5a', fill: false });
         break;
       case 'sell': play('sell'); break;
+      case 'levelUp':
+        play('merge');
+        pop(UI.levelBtn.x + 50, 96, `출전 인원 ${ev.pop}명!`, '#9fe0a0', 20, 1.4, { popScale: 1 });
+        break;
       case 'equip': play('relic'); break;
       case 'augment': play('merge'); break;
       case 'merge': {
@@ -3731,7 +3869,7 @@ function handleEvents() {
           play('star3');
           star3Fx = { x: pos.x, y: pos.y, key: u ? u.key : null, t: 0 };
           hitStop = Math.max(hitStop, 0.12);
-          shake = Math.max(shake, 8);
+          shakeTo(8);
           ['#ff6b6b', '#ffd34d', '#7dff9a', '#6bc8ff', '#c49bff'].forEach((c, i) =>
             fx.push({ kind: 'ring', x: pos.x, y: pos.y, r: 60 + i * 28, life: 0.7 + i * 0.12, max: 0.7 + i * 0.12, color: c, fill: false }));
           sparks(pos.x, pos.y, 60, '#ffe066', 260, 4, 1.0);
@@ -3747,7 +3885,7 @@ function handleEvents() {
         settlePanel = { ...ev.settle, t: 0 };
         break;
       case 'win': play('win'); banner = null; keepLog(); sendLog(); break;
-      case 'lose': play('lose'); banner = null; shake = 20; keepLog(); sendLog(); break;
+      case 'lose': play('lose'); banner = null; shakeTo(20); keepLog(); sendLog(); break;
     }
   }
   game.events.length = 0;
@@ -3763,7 +3901,7 @@ function updateFx(dt) {
   for (let i = fx.length - 1; i >= 0; i--) if (fx[i].life <= 0) fx.splice(i, 1);
   for (const t of texts) { t.life -= dt; t.y += t.vy * dt; t.vy *= 0.94; }
   for (let i = texts.length - 1; i >= 0; i--) if (texts[i].life <= 0) texts.splice(i, 1);
-  shake = Math.max(0, shake - dt * 40);
+  trauma = Math.max(0, trauma - dt * 1.6);
   if (screenFlash) { screenFlash.t -= dt; if (screenFlash.t <= 0) screenFlash = null; }
   for (const [uid, tg] of skillTags) { tg.t -= dt; if (tg.t <= 0) skillTags.delete(uid); }
   wallFlash = Math.max(0, wallFlash - dt);
@@ -4075,7 +4213,8 @@ function btn(r, label, primary, size = 16, disabled = false, active = false) {
 function draw() {
   // 위쪽 캔버스(UI·글자)는 투명하게 지우고, 아래쪽 캔버스(전장)는 WebGL로 새로 그린다
   ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.restore();
-  const sx = shake > 0 ? (Math.random() - 0.5) * shake : 0, sy = shake > 0 ? (Math.random() - 0.5) * shake : 0;
+  const sh = trauma * trauma * SHAKE_MAX;
+  const sx = sh ? sh * (0.6 * Math.sin(uiTime * 37) + 0.4 * Math.sin(uiTime * 59 + 1.3)) : 0, sy = sh ? sh * (0.6 * Math.sin(uiTime * 43 + 2.1) + 0.4 * Math.sin(uiTime * 67)) : 0;
   F.begin(W, H, '#16181d', sx, sy);
   ctx.save();
   ctx.translate(sx, sy);
@@ -4545,6 +4684,16 @@ function drawFieldOverlay() {
     ctx.restore();
     const left = game.spawnQueue.length + game.enemies.length;
     outlined(`남은 적 ${left}`, FCX, ky + 24, { size: 13, color: '#ddd' });
+    // 처치 콤보: 연달아 잡는 동안 숫자가 커지고 단계마다 색이 바뀐다
+    const live = game.time - game.lastKillT <= COMBO.window;
+    if (live && game.combo >= 10) {
+      const tier = COMBO.tiers.filter(t => game.combo >= t).length;
+      const cs = Math.min(40, 18 + game.combo / 6) * (1 + killPulse * 0.15);
+      const col = tier >= 3 ? RAINBOW[Math.floor(uiTime * 12) % RAINBOW.length] : COMBO_COL[tier];
+      outlined(`${game.combo} 콤보`, FCX + 150, ky + 6, { size: cs, color: col, line: 4 });
+      const next = COMBO.tiers[tier];
+      if (next) outlined(`다음 ${next}`, FCX + 150, ky + 6 + cs * 0.75, { size: 11, color: '#bbb' });
+    }
   }
 }
 
@@ -4564,7 +4713,16 @@ function drawTopBar() {
   text(`이자 +${inter}/${max}`, 470, 30, { size: 13, color: inter >= max ? '#ffe28a' : '#c9b46a', weight: inter >= max ? 700 : 400 });
   const toNext = inter < max ? `${(inter + 1) * ECONOMY.interestPer - game.gold}골드 더 모으면 +1` : '최대!';
   text(toNext, 470, 46, { size: 10.5, color: '#8a826a' });
-  text(`출전 ${game.board.length}/${game.pop}`, 590, 36, { size: 15, color: game.board.length < game.pop ? '#9fe0a0' : '#ddd', weight: 600 });
+  // 출전 인원 + 레벨업 버튼 (골드로 인원 +1)
+  {
+    const r = UI.levelBtn, cost = game.levelCost();
+    const can = cost !== null && game.gold >= cost && !game.over && game.phase !== 'augment';
+    const hov = inRect(mouse, r);
+    ctx.fillStyle = can ? (hov ? '#3e5a34' : '#2d4228') : '#262a31'; rr(r.x, r.y, r.w, r.h, 7); ctx.fill();
+    ctx.strokeStyle = can ? '#8fd07a' : '#3a3e46'; ctx.lineWidth = 1.5; ctx.stroke();
+    text(`출전 ${game.board.length}/${game.pop}`, r.x + r.w / 2, r.y + 18, { size: 14, align: 'center', color: game.board.length < game.pop ? '#9fe0a0' : '#ddd', weight: 700 });
+    text(cost === null ? '최대 인원' : `인원+1  ${cost}골드 (E)`, r.x + r.w / 2, r.y + 36, { size: 10.5, align: 'center', color: can ? '#ffe28a' : '#777', weight: can ? 700 : 400 });
+  }
 
   // 증강 칩
   augChipRects = [];
@@ -4715,7 +4873,8 @@ function idleInfoLines() {
     const n = game.phase === 'battle' ? game.wave : game.wave;
     const w = WAVES[n - 1];
     if (!w) return [];
-    const out = [{ s: `${game.phase === 'battle' ? '지금' : '다음'} 웨이브 ${n}${w.boss ? ' · 보스!' : ''}`, size: 14, b: true, c: w.boss ? '#ff8080' : '#ffb3b3' }];
+    const out = [{ s: `${game.phase === 'battle' ? '지금' : '다음'} 웨이브 ${n}${w.boss ? ' · 보스!' : w.pressure ? ' · 압박!' : ''}`, size: 14, b: true, c: w.boss || w.pressure ? '#ff8080' : '#ffb3b3' }];
+    if (w.pressure) out.push({ s: '⚠ 압박 웨이브: 평소보다 훨씬 많이 몰려옵니다', c: '#ff9a6a', b: true, size: 11.5 });
     for (const p of game.wavePreview(n)) {
       out.push({ s: `${p.name} ${p.count}`, c: p.elite ? '#ffb0ff' : ENEMIES[p.key].boss ? '#ff8080' : '#ddd', b: p.elite });
       const tags = enemyTags(p.key);
@@ -4998,6 +5157,15 @@ function drawBanner() {
     ctx.globalAlpha = 1;
     return;
   }
+  if (game.phase === 'battle') {
+    // 전투 중 알림은 전장 가운데를 가리지 않게 위쪽 띠에 작게
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.fillRect(FIELD.baseX, 140, FR - FIELD.baseX, 54);
+    outlined(banner.text, FCX, 166, { size: 26, color: '#fff' });
+    if (banner.sub) outlined(banner.sub, FCX, 186, { size: 14, color: '#ffd080' });
+    ctx.globalAlpha = 1;
+    return;
+  }
   ctx.fillStyle = 'rgba(0,0,0,0.55)';
   ctx.fillRect(FIELD.baseX, 230, FR - FIELD.baseX, 100);
   outlined(banner.text, FCX, 268, { size: 38, color: '#fff' });
@@ -5043,6 +5211,7 @@ function drawSettle() {
     ...(s.kingdom ? [['왕국 시너지', `+${s.kingdom}`]] : []),
     ...(s.boss ? [['보스 처치', `+${s.boss}`]] : []),
     ...(s.plunder ? [['약탈', `+${s.plunder}`]] : []),
+    ...(s.combo ? [[`처치 콤보 (최고 ${s.bestCombo})`, `+${s.combo}`]] : []),
   ];
   const h = 120 + lines.length * 22 + (s.popUp ? 24 : 0) + (s.heal ? 22 : 0);
   ctx.globalAlpha = a;
